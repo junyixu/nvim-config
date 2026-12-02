@@ -324,6 +324,68 @@ local function tabs_picker()
   }
 end
 
+local function recent_markdown_files(cwd, days)
+  local res = vim
+    .system(
+      { 'find', '.', '-path', '*/.*', '-prune', '-o', '-type', 'f', '-name', '*.md', '-mtime', '-' .. days, '-printf', '%P\n' },
+      {
+        cwd = cwd,
+        text = true,
+      }
+    )
+    :wait()
+  if res.code ~= 0 then
+    return nil, res.stderr
+  end
+  return vim.split(res.stdout or '', '\n', { trimempty = true })
+end
+
+local function markdown_todos_picker(opts)
+  opts = opts or {}
+  local cwd = vim.fs.normalize(opts.cwd or vim.fn.getcwd())
+  local real_cwd = vim.uv.fs_realpath(cwd) or cwd
+  local home = vim.fs.normalize(vim.env.HOME or '~')
+  local real_home = vim.uv.fs_realpath(home) or home
+  if real_cwd == '/' or real_cwd == real_home then
+    vim.notify('MarkdownTodos: refusing to search in ' .. cwd, vim.log.levels.ERROR)
+    return
+  end
+
+  local days = opts.days
+  if days == nil then
+    days = 5
+  end
+
+  local picker_opts = {
+    title = days and days > 0 and ('Markdown Todos (%dd)'):format(days) or 'Markdown Todos',
+    cwd = cwd,
+    search = [[^\s*[-*+]\s*\[ \]\s+\S]],
+    regex = true,
+    live = false,
+    supports_live = false,
+  }
+
+  if days and days > 0 then
+    local files, err = recent_markdown_files(cwd, days)
+    if not files then
+      vim.notify('MarkdownTodos: find failed: ' .. (err or ''), vim.log.levels.ERROR)
+      return
+    end
+    if #files == 0 then
+      vim.notify(('No markdown files modified in the last %d days'):format(days), vim.log.levels.INFO)
+      return
+    end
+    picker_opts.dirs = files
+    picker_opts.transform = function(item)
+      item.cwd = cwd
+    end
+  else
+    picker_opts.glob = '*.md'
+  end
+
+  require('snacks').picker.grep(vim.tbl_deep_extend('force', picker_opts, opts))
+end
+
 return {
   {
     'junyixu/snacks.nvim',
@@ -436,6 +498,13 @@ return {
         desc = '[F]ind [T]abs (fuzzy)',
       },
       {
+        '<leader>fT',
+        function()
+          markdown_todos_picker()
+        end,
+        desc = '[F]ind Markdown [T]odos',
+      },
+      {
         '<leader>fm',
         function()
           require('snacks').picker.marks()
@@ -455,6 +524,14 @@ return {
       vim.api.nvim_create_user_command('Marks', function()
         require('snacks').picker.marks()
       end, { desc = 'Fuzzy search marks (snacks picker)' })
+      vim.api.nvim_create_user_command('MarkdownTodos', function(cmd_opts)
+        local days = cmd_opts.args ~= '' and tonumber(cmd_opts.args) or 5
+        if not days then
+          vim.notify('MarkdownTodos: expected number of days (0 for all)', vim.log.levels.WARN)
+          return
+        end
+        markdown_todos_picker { days = days }
+      end, { nargs = '?', desc = 'Fuzzy search unfinished Markdown todos in cwd (default: last 5 days, 0 for all)' })
     end,
     ---@type snacks.Config
     opts = {
