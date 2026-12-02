@@ -21,7 +21,11 @@ vim.o.showmode = false
 --  See `:help 'clipboard'`
 --  我希望同步 * 剪贴板，而不是 + 剪贴板
 vim.schedule(function()
-  if os.getenv 'SSH_TTY' then
+  local no_display = vim.fn.has 'linux' == 1
+    and not vim.g.is_wsl
+    and not os.getenv 'WAYLAND_DISPLAY'
+    and not os.getenv 'DISPLAY'
+  if os.getenv 'SSH_TTY' or no_display then
     vim.g.clipboard = {
       name = 'OSC 52',
       copy = {
@@ -110,6 +114,7 @@ vim.o.wrapscan = true
 --    --no-heading (不按文件分组，每行都重复文件名)
 --    --with-filename (即 -H，显示文件名)
 --    --color never (禁用颜色，方便 Vim 解析)
+--
 -- NOTE:
 -- 可以手动加
 -- -S, --smart-case 选项，让 rg 支持智能大小写搜索
@@ -119,7 +124,7 @@ vim.o.wrapscan = true
 
 if vim.fn.executable 'rg' == 1 then
   -- 去掉官方加的 -uu，让 rg 尊重 .gitignore 并且不搜索隐藏文件
-  vim.opt.grepprg = 'rg --vimgrep'
+  vim.opt.grepprg = 'rg --vimgrep --smart-case'
   -- vim.opt.grepprg = 'rg --vimgrep --follow' -- follow 选项让 rg 跟随符号链接
   vim.opt.grepformat = '%f:%l:%c:%m'
 end
