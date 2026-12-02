@@ -1,10 +1,17 @@
 -- [[ Basic Autocommands ]]
 --  See `:help lua-guide-autocommands`
 
+-- Auto-reload buffers modified externally (e.g. Syncthing, git, external tools)
 vim.o.autoread = true
 vim.api.nvim_create_autocmd({ 'FocusGained', 'BufEnter', 'CursorHold', 'BufWritePost' }, {
+  desc = 'Check for external file changes outside command-line window',
   group = vim.api.nvim_create_augroup('AutoRead', { clear = true }),
-  command = 'checktime',
+  callback = function()
+    -- `:checktime` raises E11 inside the command-line window (`q:`, `q/`, `<C-f>`)
+    if vim.fn.getcmdwintype() == '' and vim.bo.buftype ~= 'nofile' then
+      vim.cmd 'checktime'
+    end
+  end,
 })
 
 -- Highlight when yanking (copying) text
