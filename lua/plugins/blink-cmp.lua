@@ -156,5 +156,27 @@ return {
     snippets = { preset = 'luasnip' },
     fuzzy = { implementation = 'prefer_rust_with_warning' },
     signature = { enabled = true },
+    cmdline = {
+      completion = {
+        ghost_text = { enabled = true },
+      },
+      sources = function()
+        local type = vim.fn.getcmdtype()
+        if type == '/' or type == '?' then
+          return { 'buffer' }
+        end
+        if type == ':' or type == '@' then
+          -- 未闭合的 '{' 会触发 Neovim getcompletion() 报 Vim:E220: Missing }.
+          local line = vim.fn.getcmdline()
+          local _, opens = line:gsub('{', '')
+          local _, closes = line:gsub('}', '')
+          if opens > closes then
+            return {}
+          end
+          return { 'cmdline' }
+        end
+        return {}
+      end,
+    },
   },
 }
