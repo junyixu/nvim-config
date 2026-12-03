@@ -553,6 +553,12 @@ vim.keymap.set(
 --   <F13>  -> normal: :h CTRL-I (jumplist newer);  insert: 接受 AI 行内补全
 vim.keymap.set('n', '<F13>', '<C-i>', { desc = 'Jumplist newer (original C-i)' })
 
+-- Neovide 不经过 kitty.conf，但作为 GUI 会通过 nvim_input 独立发送 <C-i>（与 <Tab> 分离），
+-- 这里把 <C-i> 转发到 <F13>（remap = true），让 Neovide 与 Kitty 共用同一套 <F13> 绑定。
+if vim.g.neovide then
+  vim.keymap.set({ 'i', 'c' }, '<C-i>', '<F13>', { remap = true, desc = 'Map <C-i> to <F13> (Neovide)' })
+end
+
 -- <Tab> 作为 normal 模式的第二 leader.
 -- 前提是它没有独立动作: 只要存在 <Tab>x 这类映射, 单独按 <Tab> 就会等
 -- 'timeoutlen'; 若不显式占位, 超时后还会落回默认的 <Tab> (= jumplist newer,
