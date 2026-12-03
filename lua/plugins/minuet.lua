@@ -11,11 +11,29 @@
 -- Requirements:
 --   * `DEEPSEEK_API_KEY` environment variable set.
 --   * `curl` on PATH.
+local ghost_text_enabled = true
+
 return {
   {
     'milanglacier/minuet-ai.nvim',
     main = 'minuet',
     enabled = vim.g.full,
+    lazy = false,
+    keys = {
+      {
+        '<leader>tg',
+        function()
+          ghost_text_enabled = not ghost_text_enabled
+          if not ghost_text_enabled then
+            pcall(function()
+              require('minuet.virtualtext').action.dismiss()
+            end)
+          end
+          vim.notify('DeepSeek ghost text ' .. (ghost_text_enabled and 'enabled' or 'disabled'), vim.log.levels.INFO)
+        end,
+        desc = '[T]oggle DeepSeek [G]host text',
+      },
+    },
     opts = {
       provider = 'openai_fim_compatible',
       n_completions = 1,
@@ -27,6 +45,9 @@ return {
       -- Keep private notes and non-file buffers out of remote completion requests.
       enable_predicates = {
         function()
+          if not ghost_text_enabled then
+            return false
+          end
           if vim.bo.buftype ~= '' then
             return false
           end
