@@ -13,6 +13,22 @@
 --   * `curl` on PATH.
 local ghost_text_enabled = true
 
+local function is_diary_buf(bufnr)
+  local name = vim.api.nvim_buf_get_name(bufnr or 0)
+  return name:match '/diary/%d%d%d%d/%d%d/%d%d%d%d%-%d%d%-%d%d%.md$' ~= nil
+end
+
+local function is_ghost_text_enabled(bufnr)
+  bufnr = bufnr or 0
+  if vim.b[bufnr].ghost_text_enabled ~= nil then
+    return vim.b[bufnr].ghost_text_enabled
+  end
+  if is_diary_buf(bufnr) then
+    return false
+  end
+  return ghost_text_enabled
+end
+
 return {
   {
     'milanglacier/minuet-ai.nvim',
@@ -23,13 +39,22 @@ return {
       {
         '<leader>tg',
         function()
-          ghost_text_enabled = not ghost_text_enabled
-          if not ghost_text_enabled then
+          local is_diary = is_diary_buf(0)
+          local enabled
+          if is_diary then
+            enabled = not is_ghost_text_enabled(0)
+            vim.b.ghost_text_enabled = enabled
+          else
+            ghost_text_enabled = not ghost_text_enabled
+            enabled = ghost_text_enabled
+          end
+          if not enabled then
             pcall(function()
               require('minuet.virtualtext').action.dismiss()
             end)
           end
-          vim.notify('DeepSeek ghost text ' .. (ghost_text_enabled and 'enabled' or 'disabled'), vim.log.levels.INFO)
+          local scope = is_diary and ' (buffer)' or ''
+          vim.notify('DeepSeek ghost text ' .. (enabled and 'enabled' or 'disabled') .. scope, vim.log.levels.INFO)
         end,
         desc = '[T]oggle DeepSeek [G]host text',
       },
@@ -45,18 +70,13 @@ return {
       -- Keep private notes and non-file buffers out of remote completion requests.
       enable_predicates = {
         function()
-          if not ghost_text_enabled then
+          if not is_ghost_text_enabled(0) then
             return false
           end
           if vim.bo.buftype ~= '' then
             return false
           end
           local name = vim.api.nvim_buf_get_name(0)
-          -- Keep the diary private: ~/Notes/diary/YYYY/MM/YYYY-MM-DD.md never
-          -- triggers completion requests.
-          if name:match '/diary/%d%d%d%d/%d%d/%d%d%d%d%-%d%d%-%d%d%.md$' then
-            return false
-          end
           local base = vim.fn.fnamemodify(name, ':t')
           if base == '.env' or base:match '^%.env%.' then
             return false
