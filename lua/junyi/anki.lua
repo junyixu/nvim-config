@@ -1,6 +1,12 @@
 -- Edit Anki note fields directly in Neovim via AnkiConnect (Legacy API v6).
 -- Required lazily by plugin/anki.lua on first :AnkiRead.
 --
+-- Deliberately stays on Legacy API v6 (`POST /`) instead of the newer JSON-RPC
+-- API (`/api/v1`): v1 rejects writes with `editorConflict` while the target note
+-- is open in Anki's Browser/editor, whereas Legacy v6 suits lightweight scripts
+-- and interactive flows like `:AnkiRead` that want open editors to flush and
+-- reload in place on write.
+--
 -- Options (read on every call):
 --   vim.g.anki_connect_url   default 'http://127.0.0.1:8765'
 --   vim.g.anki_connect_key   optional AnkiConnect apiKey
