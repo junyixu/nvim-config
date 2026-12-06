@@ -163,7 +163,7 @@ local function write_buf(buf)
   end
 
   vim.bo[buf].modified = false
-  vim.notify(('Anki: updated %d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
+  vim.notify(('Anki: updated nid:%d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
 end
 
 local function reload_buf(buf)
