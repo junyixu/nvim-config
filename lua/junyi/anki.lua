@@ -49,15 +49,15 @@ end
 local function parse_response(res)
   if res.code ~= 0 then
     if res.code == 7 then
-      return nil, ('无法连接 AnkiConnect (%s)，请确认 Anki 已启动'):format(anki_url())
+      return nil, ('Cannot connect to AnkiConnect (%s); ensure Anki is running'):format(anki_url())
     end
     local detail = vim.trim(res.stderr or '')
-    return nil, ('curl 请求失败 (exit %d)%s'):format(res.code, detail ~= '' and ': ' .. detail or '')
+    return nil, ('curl failed (exit %d)%s'):format(res.code, detail ~= '' and ': ' .. detail or '')
   end
 
   local ok, decoded = pcall(vim.json.decode, res.stdout or '')
   if not ok or type(decoded) ~= 'table' then
-    return nil, 'AnkiConnect 返回了无效 JSON: ' .. vim.trim(res.stdout or ''):sub(1, 200)
+    return nil, 'AnkiConnect returned invalid JSON: ' .. vim.trim(res.stdout or ''):sub(1, 200)
   end
 
   if decoded.error ~= nil and decoded.error ~= vim.NIL then
@@ -67,8 +67,8 @@ local function parse_response(res)
   return decoded.result, nil
 end
 
--- Legacy API v6 写回会自动先刷盘并重载打开的 Browser 编辑器，无需关闭 Browser；
--- 同步调用保证 :wq / :x 时在 Neovim 检查 modified 前完成状态更新。
+-- Legacy API v6 flushes and reloads open Browser editors on write, so Browser can stay open.
+-- Synchronous wait ensures `modified` is cleared before :wq / :x checks buffer state.
 local function request_sync(action, params)
   local res = vim.system(curl_cmd(), { stdin = build_payload(action, params), text = true }):wait(12000)
   return parse_response(res)
@@ -144,7 +144,7 @@ end
 local function write_buf(buf)
   local meta = vim.b[buf].anki
   if type(meta) ~= 'table' or not meta.nid or not meta.field then
-    vim.notify('Anki: 当前 buffer 缺少笔记元数据', vim.log.levels.ERROR)
+    vim.notify('Anki: buffer is missing note metadata', vim.log.levels.ERROR)
     return
   end
 
@@ -158,12 +158,12 @@ local function write_buf(buf)
     },
   })
   if err then
-    vim.notify(('Anki 写回失败 (%d [%s]): %s'):format(meta.nid, meta.field, err), vim.log.levels.ERROR)
+    vim.notify(('Anki write failed (%d [%s]): %s'):format(meta.nid, meta.field, err), vim.log.levels.ERROR)
     return
   end
 
   vim.bo[buf].modified = false
-  vim.notify(('Anki: 已写回 %d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
+  vim.notify(('Anki: updated %d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
 end
 
 local function reload_buf(buf)
@@ -174,20 +174,20 @@ local function reload_buf(buf)
 
   local infos, err = request_sync('notesInfo', { notes = { meta.nid } })
   if err then
-    vim.notify('Anki 重载失败: ' .. err, vim.log.levels.ERROR)
+    vim.notify('Anki reload failed: ' .. err, vim.log.levels.ERROR)
     return
   end
 
   local note = type(infos) == 'table' and infos[1] or nil
   if type(note) ~= 'table' or not note.noteId or type(note.fields) ~= 'table' or not note.fields[meta.field] then
-    vim.notify(('Anki: 笔记 %d 或字段 %s 不存在'):format(meta.nid, meta.field), vim.log.levels.ERROR)
+    vim.notify(('Anki: note %d or field %s not found'):format(meta.nid, meta.field), vim.log.levels.ERROR)
     return
   end
 
   local eol = set_buf_html(buf, note.fields[meta.field].value or '', false)
   meta.eol = eol
   vim.b[buf].anki = meta
-  vim.notify(('Anki: 已重载 %d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
+  vim.notify(('Anki: reloaded %d [%s]'):format(meta.nid, meta.field), vim.log.levels.INFO)
 end
 
 local function open_field_buf(note, field, opts)
@@ -205,7 +205,7 @@ local function open_field_buf(note, field, opts)
     end
 
     if vim.bo[existing].modified and not opts.bang then
-      vim.notify('Anki: 该字段有未保存修改，已切换到已有窗口（使用 :AnkiRead! 强制重载）', vim.log.levels.WARN)
+      vim.notify('Anki: buffer has unsaved changes; switched to existing window (use :AnkiRead! to force reload)', vim.log.levels.WARN)
       return
     end
 
@@ -219,7 +219,7 @@ local function open_field_buf(note, field, opts)
   vim.cmd.tabnew()
   local buf = vim.api.nvim_get_current_buf()
 
-  -- acwrite 仅触发 BufWriteCmd，不会触发 BufWritePre，避免 conform 自动 prettier 改写原始 HTML
+  -- `acwrite` triggers only BufWriteCmd (not BufWritePre), keeping conform from auto-formatting raw HTML
   vim.bo[buf].buftype = 'acwrite'
   vim.bo[buf].bufhidden = 'wipe'
   vim.bo[buf].swapfile = false
@@ -254,26 +254,26 @@ end
 local function fetch_and_open(nid, requested_field, opts)
   request_async('notesInfo', { notes = { nid } }, function(infos, err)
     if err then
-      vim.notify('Anki 读取失败: ' .. err, vim.log.levels.ERROR)
+      vim.notify('Anki read failed: ' .. err, vim.log.levels.ERROR)
       return
     end
 
     local note = type(infos) == 'table' and infos[1] or nil
     if type(note) ~= 'table' or not note.noteId or type(note.fields) ~= 'table' then
-      vim.notify(('Anki: 未找到笔记 nid=%d'):format(nid), vim.log.levels.ERROR)
+      vim.notify(('Anki: note nid=%d not found'):format(nid), vim.log.levels.ERROR)
       return
     end
 
     local names = ordered_field_names(note.fields)
     if #names == 0 then
-      vim.notify(('Anki: 笔记 %d 没有可编辑字段'):format(nid), vim.log.levels.ERROR)
+      vim.notify(('Anki: note %d has no editable fields'):format(nid), vim.log.levels.ERROR)
       return
     end
 
     if requested_field and requested_field ~= '' then
       local matched = resolve_field_name(note.fields, requested_field)
       if not matched then
-        vim.notify(("Anki: 字段 '%s' 不存在（可用: %s）"):format(requested_field, table.concat(names, ', ')), vim.log.levels.ERROR)
+        vim.notify(("Anki: field '%s' not found (available: %s)"):format(requested_field, table.concat(names, ', ')), vim.log.levels.ERROR)
         return
       end
       open_field_buf(note, matched, opts)
@@ -287,9 +287,9 @@ local function fetch_and_open(nid, requested_field, opts)
       return
     end
 
-    -- 模板不含默认字段（如 Cloze 或自定义中文模板）时弹出字段列表选择
+    -- Prompt for a field when the note type lacks the default field (e.g. Cloze or custom models)
     vim.ui.select(names, {
-      prompt = ('Anki %d (%s) 选择字段:'):format(nid, note.modelName or '?'),
+      prompt = ('Anki %d (%s) select field:'):format(nid, note.modelName or '?'),
     }, function(choice)
       if choice then
         open_field_buf(note, choice, opts)
@@ -312,7 +312,7 @@ end
 local function resolve_active_nid(cb)
   request_async('guiSelectedNotes', nil, function(selected, err)
     if err then
-      vim.notify('Anki 读取失败: ' .. err, vim.log.levels.ERROR)
+      vim.notify('Anki read failed: ' .. err, vim.log.levels.ERROR)
       return
     end
 
@@ -329,7 +329,7 @@ local function resolve_active_nid(cb)
           return
         end
         vim.ui.select(infos, {
-          prompt = ('Browser 选中了 %d 条笔记，选择要编辑的笔记:'):format(#selected),
+          prompt = ('Browser has %d notes selected; pick one to edit:'):format(#selected),
           format_item = function(item)
             return ('%d  [%s]  %s'):format(item.noteId, item.modelName or '?', note_snippet(item))
           end,
@@ -344,14 +344,14 @@ local function resolve_active_nid(cb)
 
     request_async('guiCurrentCard', nil, function(card, card_err)
       if card_err then
-        vim.notify('Anki 读取失败: ' .. card_err, vim.log.levels.ERROR)
+        vim.notify('Anki read failed: ' .. card_err, vim.log.levels.ERROR)
         return
       end
       if type(card) == 'table' and card.note then
         cb(card.note)
         return
       end
-      vim.notify('Anki: 未指定 nid，且 Browser 未选中笔记、当前也未在复习', vim.log.levels.WARN)
+      vim.notify('Anki: no nid given, no Browser selection, and no active review card', vim.log.levels.WARN)
     end)
   end)
 end
