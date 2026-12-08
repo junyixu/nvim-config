@@ -5,78 +5,64 @@ local M = {}
 ---@field subject string
 ---@field path string
 
----@class GitPrevState
----@field work_file string
----@field repo_root string
+local function ensure_fugitive()
+  if vim.fn.exists '*FugitiveGitDir' == 0 then
+    require('lazy').load { plugins = { 'vim-fugitive' } }
+  end
+end
 
----@param name string
----@return string? git_dir, string? rev, string? rel_path
-local function parse_fugitive_blob(name)
-  local git_dir, rev, rel_path = name:match '^fugitive://(.-)//([^/]+)/(.+)$'
-  if not git_dir or not rev or not rel_path then
-    return nil
+---@return string? rev, string? rel_path
+local function parse_current_blob()
+  local parsed = vim.fn.FugitiveParse()
+  local obj = parsed and parsed[1] or ''
+  local rev, rel_path = obj:match '^(%x+):(.+)$'
+  if rev and #rev >= 7 and rel_path then
+    return rev, rel_path
   end
-  if not (rev:match '^%x+$' and #rev >= 7) then
-    return nil
-  end
-  return git_dir, rev, rel_path
+  return nil
 end
 
 ---@param work_file string
+---@param git_dir string
 ---@return boolean
-local function is_work_file_dirty(work_file)
+local function is_work_file_dirty(work_file, git_dir)
   local work_buf = vim.fn.bufnr(work_file)
   if work_buf ~= -1 and vim.bo[work_buf].modified then
     return true
   end
   local real_file = vim.uv.fs_realpath(work_file) or work_file
-  local dir = vim.fn.fnamemodify(real_file, ':h')
-  local base = vim.fn.fnamemodify(real_file, ':t')
-  local status = vim.system({ 'git', 'status', '--porcelain', '--', base }, { cwd = dir, text = true }):wait()
-  return status.code == 0 and vim.trim(status.stdout or '') ~= ''
+  local res = vim.fn.FugitiveExecute({ 'status', '--porcelain', '--', real_file }, git_dir)
+  return res.exit_status == 0 and vim.trim(table.concat(res.stdout or {}, '\n')) ~= ''
 end
 
----@param dir string
+---@param git_dir string
 ---@param path_arg string
 ---@param limit integer
 ---@param start_rev? string
 ---@return GitPrevCommit[]?, string?
-local function fetch_file_commits(dir, path_arg, limit, start_rev)
-  local cmd = {
-    'git',
-    '-c',
-    'core.quotepath=false',
-    'log',
-    '--follow',
-    '--name-only',
-    '--format=%x1e%H%x1f%s',
-    '-n',
-    tostring(limit),
-  }
+local function fetch_file_commits(git_dir, path_arg, limit, start_rev)
+  local args = { '-c', 'core.quotepath=false', 'log', '--follow', '--name-only', '--format=%x1e%H%x1f%s', '-n', tostring(limit) }
   if start_rev then
-    table.insert(cmd, start_rev)
+    table.insert(args, start_rev)
   end
-  table.insert(cmd, '--')
-  table.insert(cmd, path_arg)
+  table.insert(args, '--')
+  table.insert(args, path_arg)
 
-  local log = vim.system(cmd, { cwd = dir, text = true }):wait()
-  if log.code ~= 0 then
-    return nil, vim.trim(log.stderr or '')
+  local res = vim.fn.FugitiveExecute(args, git_dir)
+  if res.exit_status ~= 0 then
+    return nil, vim.trim(table.concat(res.stderr or {}, '\n'))
   end
 
   local commits = {}
-  for _, chunk in ipairs(vim.split(log.stdout or '', '\x1e', { plain = true, trimempty = true })) do
-    local lines = vim.split(chunk, '\n', { plain = true, trimempty = true })
-    local hash, subject = (lines[1] or ''):match '^([^\x1f]+)\x1f(.*)$'
-    local path
-    for i = 2, #lines do
-      if lines[i] ~= '' then
-        path = lines[i]
-        break
-      end
-    end
-    if hash and path then
-      table.insert(commits, { hash = hash, subject = subject or '', path = path })
+  local cur
+  for _, line in ipairs(res.stdout or {}) do
+    if vim.startswith(line, '\x1e') then
+      local hash, subject = line:sub(2):match '^([^\x1f]+)\x1f(.*)$'
+      cur = hash and { hash = hash, subject = subject or '' } or nil
+    elseif cur and not cur.path and line ~= '' then
+      cur.path = line
+      table.insert(commits, cur)
+      cur = nil
     end
   end
   return commits
@@ -90,21 +76,6 @@ local function find_commit_index(commits, rev)
     if c.hash == rev or vim.startswith(c.hash, rev) then
       return i
     end
-  end
-  return nil
-end
-
----@param git_dir string
----@return string?
-local function resolve_repo_root_from_git_dir(git_dir)
-  if vim.fn.exists '*FugitiveWorkTree' == 1 then
-    local wt = vim.fn.FugitiveWorkTree()
-    if wt and wt ~= '' then
-      return wt
-    end
-  end
-  if git_dir:match '/%.git$' then
-    return git_dir:sub(1, -6)
   end
   return nil
 end
@@ -139,117 +110,77 @@ end
 
 ---@param label string
 ---@param delta integer positive = older, negative = newer
----@return { kind: 'commit', commit: GitPrevCommit, idx: integer, total: integer, state: GitPrevState } | { kind: 'worktree', work_file: string } | nil
+---@return { kind: 'commit', commit: GitPrevCommit, idx: integer, total: integer, work_file: string } | { kind: 'worktree', work_file: string } | nil
 local function resolve_step(label, delta)
-  local name = vim.api.nvim_buf_get_name(0)
-  local git_dir, cur_rev, rel_path = parse_fugitive_blob(name)
+  ensure_fugitive()
 
-  if cur_rev then
-    ---@type GitPrevState?
-    local saved = vim.b.git_prev_state
-    local repo_root = (saved and saved.repo_root) or resolve_repo_root_from_git_dir(git_dir)
-    if not repo_root then
-      vim.notify(label .. ': cannot determine git worktree for current blob', vim.log.levels.WARN)
+  local cur_rev, rel_path = parse_current_blob()
+  if not cur_rev then
+    if vim.api.nvim_buf_get_name(0) == '' or vim.bo.buftype ~= '' then
+      vim.notify(label .. ': current buffer is not a normal file', vim.log.levels.WARN)
       return nil
     end
-
-    local work_file = (saved and saved.work_file) or (repo_root .. '/' .. rel_path)
-    local has_work_file = vim.uv.fs_stat(work_file) ~= nil
-    local dirty = has_work_file and is_work_file_dirty(work_file) or false
-
-    local commits, err
-    local cur_idx
-    if has_work_file then
-      local real_file = vim.uv.fs_realpath(work_file) or work_file
-      local dir = vim.fn.fnamemodify(real_file, ':h')
-      local base = vim.fn.fnamemodify(real_file, ':t')
-      commits, err = fetch_file_commits(dir, base, math.max(200, math.abs(delta) + 50))
-      if commits then
-        cur_idx = find_commit_index(commits, cur_rev)
-      end
-    end
-
-    if not cur_idx then
-      commits, err = fetch_file_commits(repo_root, rel_path, math.max(200, math.abs(delta) + 50), cur_rev)
-      if not commits then
-        vim.notify(label .. ': git log failed: ' .. (err or ''), vim.log.levels.ERROR)
-        return nil
-      end
-      cur_idx = find_commit_index(commits, cur_rev) or 1
-      has_work_file = false
-    end
-
-    local next_idx = cur_idx + delta
-    local worktree_cutoff = dirty and 0 or 1
-
-    if next_idx <= worktree_cutoff then
-      if has_work_file then
-        return { kind = 'worktree', work_file = work_file }
-      end
-      vim.notify(label .. ': already at newest available commit', vim.log.levels.INFO)
+    if delta <= 0 then
+      vim.notify(label .. ': already at worktree file', vim.log.levels.INFO)
       return nil
     end
-
-    if next_idx > #commits then
-      vim.notify(('%s: already at oldest commit (%d commit(s) in file history)'):format(label, #commits), vim.log.levels.INFO)
-      return nil
-    end
-
-    return {
-      kind = 'commit',
-      commit = commits[next_idx],
-      idx = next_idx,
-      total = #commits,
-      state = { work_file = work_file, repo_root = repo_root },
-    }
   end
 
-  if name == '' or vim.bo.buftype ~= '' then
-    vim.notify(label .. ': current buffer is not a normal file', vim.log.levels.WARN)
-    return nil
-  end
-  if delta <= 0 then
-    vim.notify(label .. ': already at worktree file', vim.log.levels.INFO)
-    return nil
-  end
-
-  local real_file = vim.uv.fs_realpath(name) or name
-  local dir = vim.fn.fnamemodify(real_file, ':h')
-  local base = vim.fn.fnamemodify(real_file, ':t')
-
-  local top = vim.system({ 'git', 'rev-parse', '--show-toplevel' }, { cwd = dir, text = true }):wait()
-  if top.code ~= 0 then
+  local git_dir = vim.fn.FugitiveGitDir()
+  if git_dir == '' then
     vim.notify(label .. ': current file is not inside a git repository', vim.log.levels.WARN)
     return nil
   end
-  local repo_root = vim.trim(top.stdout or '')
 
-  local dirty = is_work_file_dirty(name)
-  local target_idx = dirty and delta or (delta + 1)
+  local work_file = (cur_rev and vim.b.git_prev_work_file) or vim.fn.FugitiveReal()
+  local has_work_file = work_file ~= '' and vim.uv.fs_stat(work_file) ~= nil
+  local dirty = has_work_file and is_work_file_dirty(work_file, git_dir) or false
+  local limit = math.max(200, math.abs(delta) + 50)
 
-  local commits, err = fetch_file_commits(dir, base, math.max(200, target_idx + 10))
-  if not commits then
-    vim.notify(label .. ': git log failed: ' .. (err or ''), vim.log.levels.ERROR)
+  local commits, err, cur_idx
+  if has_work_file then
+    commits, err = fetch_file_commits(git_dir, vim.uv.fs_realpath(work_file) or work_file, limit)
+    if commits then
+      cur_idx = cur_rev and find_commit_index(commits, cur_rev) or (dirty and 0 or 1)
+    end
+  end
+
+  if cur_rev and not cur_idx then
+    commits, err = fetch_file_commits(git_dir, rel_path, limit, cur_rev)
+    if commits then
+      cur_idx = find_commit_index(commits, cur_rev) or 1
+      has_work_file = false
+    end
+  end
+
+  if err then
+    vim.notify(label .. ': git log failed: ' .. err, vim.log.levels.ERROR)
     return nil
   end
-  if #commits == 0 then
+  if not commits or #commits == 0 then
     vim.notify(label .. ': no git history for current file', vim.log.levels.WARN)
     return nil
   end
 
-  local target = commits[target_idx]
-  if not target then
-    vim.notify(('%s: only %d commit(s) in file history; cannot go back %d version(s)'):format(label, #commits, delta), vim.log.levels.WARN)
+  local next_idx = cur_idx + delta
+  local worktree_cutoff = dirty and 0 or 1
+
+  if next_idx <= worktree_cutoff then
+    if has_work_file then
+      return { kind = 'worktree', work_file = work_file }
+    end
+    vim.notify(label .. ': already at newest available commit', vim.log.levels.INFO)
     return nil
   end
 
-  return {
-    kind = 'commit',
-    commit = target,
-    idx = target_idx,
-    total = #commits,
-    state = { work_file = name, repo_root = repo_root },
-  }
+  if next_idx > #commits then
+    local msg = cur_rev and ('%s: already at oldest commit (%d commit(s) in file history)'):format(label, #commits)
+      or ('%s: only %d commit(s) in file history; cannot go back %d version(s)'):format(label, #commits, delta)
+    vim.notify(msg, cur_rev and vim.log.levels.INFO or vim.log.levels.WARN)
+    return nil
+  end
+
+  return { kind = 'commit', commit = commits[next_idx], idx = next_idx, total = #commits, work_file = work_file }
 end
 
 ---@param mode 'diff' | 'edit'
@@ -268,11 +199,10 @@ local function open_step(mode, label, delta)
   end
 
   local rev = ('%s:%s'):format(res.commit.hash, res.commit.path)
-  local cmd = mode == 'diff' and 'Gvdiffsplit ' or 'Gedit '
-  vim.cmd(cmd .. vim.fn.fnameescape(rev))
+  vim.cmd((mode == 'diff' and 'Gvdiffsplit ' or 'Gedit ') .. vim.fn.fnameescape(rev))
 
   if vim.api.nvim_buf_get_name(0):match '^fugitive://' then
-    vim.b.git_prev_state = res.state
+    vim.b.git_prev_work_file = res.work_file
     M.attach_blob_keymaps(0)
   end
 
@@ -283,19 +213,17 @@ end
 ---@param opts table
 function M.diff_prev(opts)
   local n = parse_count('GdiffPrev', opts)
-  if not n then
-    return
+  if n then
+    open_step('diff', 'GdiffPrev', n)
   end
-  open_step('diff', 'GdiffPrev', n)
 end
 
 ---@param opts table
 function M.edit_prev(opts)
   local n = parse_count('GeditPrev', opts)
-  if not n then
-    return
+  if n then
+    open_step('edit', 'GeditPrev', n)
   end
-  open_step('edit', 'GeditPrev', n)
 end
 
 ---@param delta integer
