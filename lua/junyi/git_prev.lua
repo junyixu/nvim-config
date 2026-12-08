@@ -5,61 +5,30 @@ local M = {}
 ---@field subject string
 ---@field path string
 
-local function ensure_fugitive()
-  if vim.fn.exists '*FugitiveGitDir' == 0 then
-    require('lazy').load { plugins = { 'vim-fugitive' } }
-  end
-end
-
----@return string? rev, string? rel_path
-local function parse_current_blob()
-  local parsed = vim.fn.FugitiveParse()
-  local obj = parsed and parsed[1] or ''
-  local rev, rel_path = obj:match '^(%x+):(.+)$'
-  if rev and #rev >= 7 and rel_path then
-    return rev, rel_path
-  end
-  return nil
-end
-
----@param work_file string
----@param git_dir string
----@return boolean
-local function is_work_file_dirty(work_file, git_dir)
-  local work_buf = vim.fn.bufnr(work_file)
-  if work_buf ~= -1 and vim.bo[work_buf].modified then
-    return true
-  end
-  local real_file = vim.uv.fs_realpath(work_file) or work_file
-  local res = vim.fn.FugitiveExecute({ 'status', '--porcelain', '--', real_file }, git_dir)
-  return res.exit_status == 0 and vim.trim(table.concat(res.stdout or {}, '\n')) ~= ''
-end
-
 ---@param git_dir string
 ---@param path_arg string
 ---@param limit integer
 ---@param start_rev? string
 ---@return GitPrevCommit[]?, string?
 local function fetch_file_commits(git_dir, path_arg, limit, start_rev)
-  local args = { '-c', 'core.quotepath=false', 'log', '--follow', '--name-only', '--format=%x1e%H%x1f%s', '-n', tostring(limit) }
+  local args = { '-c', 'core.quotepath=false', 'log', '--follow', '--name-only', '--format=%H%x1f%s', '-n', tostring(limit) }
   if start_rev then
     table.insert(args, start_rev)
   end
-  table.insert(args, '--')
-  table.insert(args, path_arg)
+  vim.list_extend(args, { '--', path_arg })
 
   local res = vim.fn.FugitiveExecute(args, git_dir)
   if res.exit_status ~= 0 then
-    return nil, vim.trim(table.concat(res.stderr or {}, '\n'))
+    return nil, vim.trim(table.concat(res.stderr, '\n'))
   end
 
-  local commits = {}
-  local cur
-  for _, line in ipairs(res.stdout or {}) do
-    if vim.startswith(line, '\x1e') then
-      local hash, subject = line:sub(2):match '^([^\x1f]+)\x1f(.*)$'
-      cur = hash and { hash = hash, subject = subject or '' } or nil
-    elseif cur and not cur.path and line ~= '' then
+  -- Output per commit: "<hash>\x1f<subject>", "", "<path>"
+  local commits, cur = {}, nil
+  for _, line in ipairs(res.stdout) do
+    local hash, subject = line:match '^(%x+)\x1f(.*)$'
+    if hash then
+      cur = { hash = hash, subject = subject }
+    elseif cur and line ~= '' then
       cur.path = line
       table.insert(commits, cur)
       cur = nil
@@ -73,11 +42,10 @@ end
 ---@return integer?
 local function find_commit_index(commits, rev)
   for i, c in ipairs(commits) do
-    if c.hash == rev or vim.startswith(c.hash, rev) then
+    if vim.startswith(c.hash, rev) then
       return i
     end
   end
-  return nil
 end
 
 ---@param buf integer
@@ -92,39 +60,13 @@ function M.attach_blob_keymaps(buf)
 end
 
 ---@param label string
----@param opts table
----@return integer?
-local function parse_count(label, opts)
-  local n = 1
-  if opts.args and opts.args ~= '' then
-    n = tonumber(opts.args)
-  elseif opts.count and opts.count > 0 then
-    n = opts.count
-  end
-  if not n or n < 1 or math.floor(n) ~= n then
-    vim.notify(label .. ': expected a positive integer', vim.log.levels.WARN)
-    return nil
-  end
-  return n
-end
-
----@param label string
 ---@param delta integer positive = older, negative = newer
 ---@return { kind: 'commit', commit: GitPrevCommit, idx: integer, total: integer, work_file: string } | { kind: 'worktree', work_file: string } | nil
 local function resolve_step(label, delta)
-  ensure_fugitive()
+  require('lazy').load { plugins = { 'vim-fugitive' } }
 
-  local cur_rev, rel_path = parse_current_blob()
-  if not cur_rev then
-    if vim.api.nvim_buf_get_name(0) == '' or vim.bo.buftype ~= '' then
-      vim.notify(label .. ': current buffer is not a normal file', vim.log.levels.WARN)
-      return nil
-    end
-    if delta <= 0 then
-      vim.notify(label .. ': already at worktree file', vim.log.levels.INFO)
-      return nil
-    end
-  end
+  -- FugitiveParse() gives "<sha>:<path>" for a commit blob; '' for worktree files, ":<n>:<path>" for stages
+  local cur_rev, rel_path = vim.fn.FugitiveParse()[1]:match '^(%x%x%x%x%x%x%x+):(.+)$'
 
   local git_dir = vim.fn.FugitiveGitDir()
   if git_dir == '' then
@@ -132,24 +74,36 @@ local function resolve_step(label, delta)
     return nil
   end
 
+  -- In a blob opened by us, b:git_prev_work_file keeps the current worktree name across renames
   local work_file = (cur_rev and vim.b.git_prev_work_file) or vim.fn.FugitiveReal()
-  local has_work_file = work_file ~= '' and vim.uv.fs_stat(work_file) ~= nil
-  local dirty = has_work_file and is_work_file_dirty(work_file, git_dir) or false
+  local real_file = work_file ~= '' and vim.uv.fs_realpath(work_file) or nil
+  if not cur_rev and not real_file then
+    vim.notify(label .. ': current buffer is not a file on disk', vim.log.levels.WARN)
+    return nil
+  end
+
+  local dirty = real_file ~= nil
+    and (vim.fn.getbufvar(work_file, '&modified') == 1 or vim.fn.FugitiveExecute({ 'diff', '--quiet', 'HEAD', '--', real_file }, git_dir).exit_status == 1)
   local limit = math.max(200, math.abs(delta) + 50)
 
   local commits, err, cur_idx
-  if has_work_file then
-    commits, err = fetch_file_commits(git_dir, vim.uv.fs_realpath(work_file) or work_file, limit)
+  if real_file then
+    commits, err = fetch_file_commits(git_dir, real_file, limit)
     if commits then
-      cur_idx = cur_rev and find_commit_index(commits, cur_rev) or (dirty and 0 or 1)
+      if cur_rev then
+        cur_idx = find_commit_index(commits, cur_rev)
+      else
+        cur_idx = dirty and 0 or 1
+      end
     end
   end
 
+  -- Blob not on the worktree file's history (other branch, deleted file, ...): walk back from the blob itself
   if cur_rev and not cur_idx then
     commits, err = fetch_file_commits(git_dir, rel_path, limit, cur_rev)
     if commits then
       cur_idx = find_commit_index(commits, cur_rev) or 1
-      has_work_file = false
+      real_file = nil
     end
   end
 
@@ -163,10 +117,8 @@ local function resolve_step(label, delta)
   end
 
   local next_idx = cur_idx + delta
-  local worktree_cutoff = dirty and 0 or 1
-
-  if next_idx <= worktree_cutoff then
-    if has_work_file then
+  if next_idx <= (dirty and 0 or 1) then
+    if real_file then
       return { kind = 'worktree', work_file = work_file }
     end
     vim.notify(label .. ': already at newest available commit', vim.log.levels.INFO)
@@ -193,38 +145,43 @@ local function open_step(mode, label, delta)
   end
 
   if res.kind == 'worktree' then
-    vim.cmd('edit ' .. vim.fn.fnameescape(res.work_file))
+    vim.cmd.edit(vim.fn.fnameescape(res.work_file))
     vim.notify(label .. ': returned to worktree file', vim.log.levels.INFO)
     return
   end
 
+  -- [v / ]v come from the `User FugitiveBlob` autocmd (lua/config/autocmds.lua)
   local rev = ('%s:%s'):format(res.commit.hash, res.commit.path)
   vim.cmd((mode == 'diff' and 'Gvdiffsplit ' or 'Gedit ') .. vim.fn.fnameescape(rev))
-
   if vim.api.nvim_buf_get_name(0):match '^fugitive://' then
     vim.b.git_prev_work_file = res.work_file
-    M.attach_blob_keymaps(0)
   end
 
   local verb = mode == 'diff' and 'diffing against' or 'opened'
   vim.notify(('%s: %s %s [%d/%d] (%s)'):format(label, verb, res.commit.hash:sub(1, 7), res.idx, res.total, res.commit.subject), vim.log.levels.INFO)
 end
 
----@param opts table
-function M.diff_prev(opts)
-  local n = parse_count('GdiffPrev', opts)
-  if n then
-    open_step('diff', 'GdiffPrev', n)
+---@param mode 'diff' | 'edit'
+---@param label string
+---@return fun(opts: table)
+local function prev_command(mode, label)
+  return function(opts)
+    local n = 1
+    if opts.args ~= '' then
+      n = tonumber(opts.args)
+    elseif opts.count > 0 then
+      n = opts.count
+    end
+    if not n or n < 1 or math.floor(n) ~= n then
+      vim.notify(label .. ': expected a positive integer', vim.log.levels.WARN)
+      return
+    end
+    open_step(mode, label, n)
   end
 end
 
----@param opts table
-function M.edit_prev(opts)
-  local n = parse_count('GeditPrev', opts)
-  if n then
-    open_step('edit', 'GeditPrev', n)
-  end
-end
+M.diff_prev = prev_command('diff', 'GdiffPrev')
+M.edit_prev = prev_command('edit', 'GeditPrev')
 
 ---@param delta integer
 function M.step(delta)
