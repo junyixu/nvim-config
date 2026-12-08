@@ -1,7 +1,7 @@
 -- api_client.lua
 --
--- 通用 AI API 客户端，支持 OpenAI 和 Gemini 格式。
--- 优先使用 Gemini API。
+-- 通用 AI API 客户端，支持 DeepSeek / OpenAI 兼容和 Gemini 格式。
+-- 默认使用 DeepSeek API。
 
 local M = {}
 
@@ -116,15 +116,15 @@ local function gemini_parse_response(resp_body)
   return content
 end
 
--- OpenAI 请求
-local function openai_request(key, model, messages)
-  local url = vim.g.gpt_commit_url or 'https://api.openai.com/v1/chat/completions'
+-- OpenAI 兼容请求（OpenAI / DeepSeek 等）
+local function openai_request(key, model, messages, default_url)
+  local url = vim.g.gpt_commit_url or default_url or 'https://api.openai.com/v1/chat/completions'
   local body = openai_format_messages(model, messages)
   local headers = { 'Authorization: Bearer ' .. key }
 
   local resp_body, http_code = make_curl_request(url, headers, body)
   if not resp_body then
-    return nil, http_code  -- http_code 实际上是错误信息
+    return nil, http_code -- http_code 实际上是错误信息
   end
 
   if http_code ~= 200 then
@@ -155,29 +155,31 @@ local function gemini_request(key, model, messages)
   return gemini_parse_response(resp_body)
 end
 
--- 智能选择请求函数（根据 URL 或模型名，优先使用 Gemini）
+-- 智能选择请求函数（根据 URL 或模型名，支持 DeepSeek / OpenAI / Gemini）
 function M.smart_request(key, model, messages)
   local url = vim.g.gpt_commit_url or ''
 
-  -- 如果 URL 包含 openai，使用 OpenAI 格式
-  if url:match('openai') or url:match('chat/completions') then
+  -- 如果 URL 包含 deepseek / openai / chat/completions，使用 OpenAI 兼容格式
+  if url:match 'deepseek' or url:match 'openai' or url:match 'chat/completions' then
     return openai_request(key, model, messages)
   end
 
   -- 如果 URL 包含 gemini 或 generativelanguage，使用 Gemini 格式
-  if url:match('gemini') or url:match('generativelanguage') then
+  if url:match 'gemini' or url:match 'generativelanguage' then
     return gemini_request(key, model, messages)
   end
 
   -- 根据模型名判断
-  if model:match('^gpt%-') then
+  if model:match '^deepseek' then
+    return openai_request(key, model, messages, 'https://api.deepseek.com/chat/completions')
+  elseif model:match '^gpt%-' then
     return openai_request(key, model, messages)
-  elseif model:match('^gemini%-') then
+  elseif model:match '^gemini%-' then
     return gemini_request(key, model, messages)
   end
 
-  -- 默认使用 Gemini（因为默认模型是 gemini-flash-latest）
-  return gemini_request(key, model, messages)
+  -- 默认使用 DeepSeek（OpenAI 兼容格式）
+  return openai_request(key, model, messages, 'https://api.deepseek.com/chat/completions')
 end
 
 return M
