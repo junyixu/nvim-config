@@ -49,6 +49,19 @@ vim.keymap.set('n', '<leader>th', function()
   end
 end, { desc = 'Toggle Inlay Hints' })
 
+-- Skip all LSP clients in fugitive:// buffers (e.g. git history blobs, diff splits):
+-- fugitive leaves buftype empty so vim.lsp.enable would otherwise attach, and servers
+-- like marksman crash when closing non-filesystem paths under .git/<sha>/.
+local orig_lsp_start = vim.lsp.start
+---@diagnostic disable-next-line: duplicate-set-field
+vim.lsp.start = function(config, opts)
+  local bufnr = opts and opts.bufnr or 0
+  if vim.api.nvim_buf_is_valid(bufnr) and vim.startswith(vim.api.nvim_buf_get_name(bufnr), 'fugitive://') then
+    return nil
+  end
+  return orig_lsp_start(config, opts)
+end
+
 vim.lsp.enable 'pyright'
 vim.lsp.enable 'lua_ls'
 vim.lsp.enable 'stylua'
