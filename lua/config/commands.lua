@@ -87,6 +87,34 @@ vim.api.nvim_create_user_command(
   { desc = 'Pick a Tailscale node or ~/.ssh/config host to diff the current file against' }
 )
 
+-- 精准对比 / 打开「当前文件」的上一版（跳过其他文件的 commit，支持 --follow 追踪重命名）：
+--   未提交改动 / 未保存修改：1 = 该文件最近一次 commit（HEAD 中该文件的版本）
+--   工作区干净：1 = 该文件倒数第 2 次 commit；传参 [n]（或 count）可向前看第 n 版
+--   在打开的 fugitive:// 历史 buffer 中可继续 :GeditPrev / ,gel 或 [v / ]v 翻版并回到工作区
+vim.api.nvim_create_user_command('GdiffPrev', function(opts)
+  require('junyi.git_prev').diff_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
+  desc = 'Vertical git diff against the Nth previous version of the current file',
+})
+
+vim.api.nvim_create_user_command('GeditPrev', function(opts)
+  require('junyi.git_prev').edit_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
+  desc = 'Open the Nth previous version of the current file in the current window',
+})
+
+vim.api.nvim_create_user_command('Gep', function(opts)
+  require('junyi.git_prev').edit_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
+  desc = 'Alias for :GeditPrev (supports :2Gep and :Gep 2)',
+})
+
 vim.api.nvim_create_user_command('FixMath', require('util.re').fix_markdown_latex, { desc = 'Convert LaTeX delimiters to $ and $$ with strict spacing' })
 
 vim.api.nvim_create_user_command('Make', require('junyi.make').async_make, {})

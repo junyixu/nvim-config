@@ -538,6 +538,24 @@ vim.cmd [[nnoremap <leader>gdv :Gvdiffsplit<cr>
 nnoremap <leader>gds :Ghdiffsplit<cr>
 ]]
 
+vim.keymap.set('n', '<leader>gdl', function()
+  local n = vim.v.count
+  if n > 0 then
+    vim.cmd('GdiffPrev ' .. n)
+  else
+    vim.cmd 'GdiffPrev'
+  end
+end, { desc = 'Git diff against previous version of current file' })
+
+vim.keymap.set('n', '<leader>gel', function()
+  local n = vim.v.count
+  if n > 0 then
+    vim.cmd('GeditPrev ' .. n)
+  else
+    vim.cmd 'GeditPrev'
+  end
+end, { desc = 'Git edit previous version of current file in current window' })
+
 vim.keymap.set(
   'n',
   '<leader>gdp',
