@@ -73,9 +73,10 @@ vim.o.timeoutlen = 500
 vim.o.splitright = true
 vim.o.splitbelow = true
 
---  设置 diffopt 选项，确保包含 'vertical'
--- 'vertical' 告诉 Vim 在 diff 模式下优先使用垂直分屏 (vsplit)
-vim.opt.diffopt:append 'vertical'
+--  设置 diffopt 选项为 'horizontal'：diff 默认上下分屏 (split)
+-- :Gdiffsplit / :GdiffPrev / :diffsplit 都读这个；:Gvdiffsplit / :Ghdiffsplit 固定方向，不受影响
+vim.opt.diffopt:remove 'vertical'
+vim.opt.diffopt:append 'horizontal'
 
 -- Sets how neovim will display certain whitespace characters in the editor.
 --  See `:help 'list'`
