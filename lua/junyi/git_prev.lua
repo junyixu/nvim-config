@@ -172,18 +172,42 @@ local function find_other_win(path)
   end
 end
 
+-- A terminal cell is roughly twice as tall as it is wide
+local CELL_ASPECT = 2
+
+---Whether a window (or a new tab, for `:tab`) is wider than it is tall on screen, i.e. suits a side-by-side diff.
+---@param mods string
+---@return boolean
+local function is_wide(mods)
+  local w, h
+  if mods:match '%f[%w]%d*tab%f[%W]' then
+    w, h = vim.o.columns, vim.o.lines
+  else
+    w, h = vim.api.nvim_win_get_width(0), vim.api.nvim_win_get_height(0)
+  end
+  return w > h * CELL_ASPECT
+end
+
 ---@param mode 'diff' | 'edit'
 ---@param label string
 ---@param delta integer
 ---@param mods? string command modifiers (`:vert`, `:hor`, `:tab`, ...) from the user command
-local function open_step(mode, label, delta, mods)
+---@param variant? 'v' | 'h' the `:Gv*` / `:Gh*` command variants, mirroring fugitive's Gvdiffsplit / Ghdiffsplit
+local function open_step(mode, label, delta, mods, variant)
   local res = resolve_step(label, delta)
   if not res then
     return
   end
 
+  mods = mods or ''
+  local vertical = mods:match '%f[%w]vertical%f[%W]' ~= nil
+  -- Like :Gvsplit, :GveditPrev (or :vert GeditPrev) opens the version in a new vertical split
+  local split = mode == 'edit' and (vertical or variant == 'v')
+  if split and not vertical then
+    mods = 'vertical ' .. mods
+  end
   -- Stepping inside a diff (e.g. [v after :GdiffPrev) keeps the diff with the other window(s)
-  local in_diff = mode == 'edit' and vim.wo.diff
+  local in_diff = mode == 'edit' and not split and vim.wo.diff
   local run = in_diff and keep_diff or function(fn)
     fn()
   end
@@ -196,7 +220,7 @@ local function open_step(mode, label, delta, mods)
       vim.api.nvim_set_current_win(other)
     else
       run(function()
-        vim.cmd.edit(vim.fn.fnameescape(res.work_file))
+        vim.cmd(('%s %s %s'):format(mods, split and 'split' or 'edit', vim.fn.fnameescape(res.work_file)))
       end)
     end
     vim.notify(label .. ': returned to worktree file', vim.log.levels.INFO)
@@ -205,13 +229,24 @@ local function open_step(mode, label, delta, mods)
 
   -- [v / ]v come from the `User FugitiveBlob` autocmd (lua/config/autocmds.lua)
   local rev = ('%s:%s'):format(res.commit.hash, res.commit.path)
-  local cmd = 'Gedit'
+  local cmd
   if mode == 'diff' then
-    -- Gvdiffsplit forces `vertical` into <mods>, so `:hor` needs Ghdiffsplit; vertical stays the default
-    cmd = (mods or ''):match '%f[%w]horizontal%f[%W]' and 'Ghdiffsplit' or 'Gvdiffsplit'
+    -- v/h variants are fixed like fugitive's; plain GdiffPrev takes :vert / :hor, else the window's shape
+    if not variant then
+      if vertical then
+        variant = 'v'
+      elseif mods:match '%f[%w]horizontal%f[%W]' then
+        variant = 'h'
+      else
+        variant = is_wide(mods) and 'v' or 'h'
+      end
+    end
+    cmd = variant == 'v' and 'Gvdiffsplit' or 'Ghdiffsplit'
+  else
+    cmd = split and 'Gsplit' or 'Gedit'
   end
   run(function()
-    vim.cmd(('%s %s %s'):format(mods or '', cmd, vim.fn.fnameescape(rev)))
+    vim.cmd(('%s %s %s'):format(mods, cmd, vim.fn.fnameescape(rev)))
   end)
   if vim.api.nvim_buf_get_name(0):match '^fugitive://' then
     vim.b.git_prev_work_file = res.work_file
@@ -223,8 +258,9 @@ end
 
 ---@param mode 'diff' | 'edit'
 ---@param label string
+---@param variant? 'v' | 'h'
 ---@return fun(opts: table)
-local function prev_command(mode, label)
+local function prev_command(mode, label, variant)
   return function(opts)
     local n = 1
     if opts.args ~= '' then
@@ -236,12 +272,15 @@ local function prev_command(mode, label)
       vim.notify(label .. ': expected a positive integer', vim.log.levels.WARN)
       return
     end
-    open_step(mode, label, n, opts.mods)
+    open_step(mode, label, n, opts.mods, variant)
   end
 end
 
 M.diff_prev = prev_command('diff', 'GdiffPrev')
+M.vdiff_prev = prev_command('diff', 'GvdiffPrev', 'v')
+M.hdiff_prev = prev_command('diff', 'GhdiffPrev', 'h')
 M.edit_prev = prev_command('edit', 'GeditPrev')
+M.vedit_prev = prev_command('edit', 'GveditPrev', 'v')
 
 ---@param delta integer
 function M.step(delta)

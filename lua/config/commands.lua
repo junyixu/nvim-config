@@ -96,7 +96,23 @@ vim.api.nvim_create_user_command('GdiffPrev', function(opts)
 end, {
   nargs = '?',
   count = 0,
+  desc = 'Git diff against the Nth previous version of the current file (vertical if the window is wide, else horizontal)',
+})
+
+vim.api.nvim_create_user_command('GvdiffPrev', function(opts)
+  require('junyi.git_prev').vdiff_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
   desc = 'Vertical git diff against the Nth previous version of the current file',
+})
+
+vim.api.nvim_create_user_command('GhdiffPrev', function(opts)
+  require('junyi.git_prev').hdiff_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
+  desc = 'Horizontal git diff against the Nth previous version of the current file',
 })
 
 vim.api.nvim_create_user_command('GeditPrev', function(opts)
@@ -105,6 +121,14 @@ end, {
   nargs = '?',
   count = 0,
   desc = 'Open the Nth previous version of the current file in the current window',
+})
+
+vim.api.nvim_create_user_command('GveditPrev', function(opts)
+  require('junyi.git_prev').vedit_prev(opts)
+end, {
+  nargs = '?',
+  count = 0,
+  desc = 'Open the Nth previous version of the current file in a vertical split',
 })
 
 vim.api.nvim_create_user_command('Gep', function(opts)
