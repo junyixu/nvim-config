@@ -2,8 +2,8 @@ local M = {}
 
 local adjust_quickfix_height = require('util.quickfix').adjust_quickfix_height
 
-local function echo(msg, hl)
-  vim.api.nvim_echo({ { msg, hl or 'None' } }, true, {})
+local function notify(msg, level)
+  vim.notify(msg, level or vim.log.levels.INFO)
 end
 
 local function parse_global_ctags_mod(out)
@@ -26,7 +26,7 @@ local function resolve_query(pattern, title_prefix)
     query = vim.fn.input('Gtags for pattern: ', vim.fn.expand '<cword>')
   end
   if query == '' then
-    echo((title_prefix or 'Gtags') .. ': pattern not specified.', 'ErrorMsg')
+    notify((title_prefix or 'Gtags') .. ': pattern not specified.', vim.log.levels.ERROR)
     return nil
   end
   return query
@@ -34,7 +34,7 @@ end
 
 -- Run `global` and return the parsed items: nil when the query itself failed
 -- (no GTAGS, no `global`, ...), an empty table when it simply matched nothing.
--- Both are echoed unless `silent` -- callers with a further fallback stay quiet.
+-- Both are reported unless `silent` -- callers with a further fallback stay quiet.
 local function query_global(option, query, title_prefix, silent)
   -- Always pass `-e` so patterns starting with '-' are treated as a pattern.
   local cmd = 'global --path-style=absolute --result=ctags-mod -q ' .. option .. ' -e ' .. vim.fn.shellescape(query)
@@ -42,15 +42,14 @@ local function query_global(option, query, title_prefix, silent)
 
   if vim.v.shell_error ~= 0 then
     if not silent then
-      echo(((title_prefix or 'Gtags') .. ': global failed (%d)'):format(vim.v.shell_error), 'ErrorMsg')
-      echo(cmd)
+      notify(((title_prefix or 'Gtags') .. ': global failed (%d)\n%s'):format(vim.v.shell_error, cmd), vim.log.levels.ERROR)
     end
     return nil
   end
 
   if out == '' then
     if not silent then
-      echo((title_prefix or 'Gtags') .. ': not found: ' .. query, 'WarningMsg')
+      notify((title_prefix or 'Gtags') .. ': not found: ' .. query, vim.log.levels.WARN)
     end
     return {}
   end

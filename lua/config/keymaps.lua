@@ -509,7 +509,7 @@ local claude = require 'util.claude'
 local function copy_line_reference(line_start, line_end)
   local reference = claude.get_line_reference(line_start, line_end)
   copy_to_smart_clipboard(reference)
-  vim.api.nvim_echo({ { 'Generated reference: ' .. reference } }, true, {})
+  vim.notify('Generated reference: ' .. reference, vim.log.levels.INFO)
 end
 
 nnoremap('<leader>y', function()

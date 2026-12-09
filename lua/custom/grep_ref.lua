@@ -89,7 +89,7 @@ function M.jump_or_pick(word)
   local title = 'Grep: ' .. word
 
   if #items == 0 then
-    vim.api.nvim_echo({ { title .. ': no other match', 'WarningMsg' } }, true, {})
+    vim.notify(title .. ': no other match', vim.log.levels.WARN)
     return true
   end
 
