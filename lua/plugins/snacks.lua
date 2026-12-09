@@ -505,6 +505,13 @@ return {
         desc = '[F]ind Markdown [T]odos',
       },
       {
+        '<leader>fN',
+        function()
+          require('snacks').picker.notifications()
+        end,
+        desc = '[F]ind [N]otification history',
+      },
+      {
         '<leader>fm',
         function()
           require('snacks').picker.marks()
@@ -560,7 +567,10 @@ return {
           },
         },
       },
-      notifier = { enabled = false },
+      notifier = {
+        enabled = true,
+        timeout = 3000,
+      },
       quickfile = { enabled = false },
       scope = { enabled = false },
       scroll = { enabled = false },
