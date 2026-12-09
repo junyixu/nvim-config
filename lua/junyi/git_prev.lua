@@ -175,7 +175,8 @@ end
 ---@param mode 'diff' | 'edit'
 ---@param label string
 ---@param delta integer
-local function open_step(mode, label, delta)
+---@param mods? string command modifiers (`:vert`, `:hor`, `:tab`, ...) from the user command
+local function open_step(mode, label, delta, mods)
   local res = resolve_step(label, delta)
   if not res then
     return
@@ -204,8 +205,13 @@ local function open_step(mode, label, delta)
 
   -- [v / ]v come from the `User FugitiveBlob` autocmd (lua/config/autocmds.lua)
   local rev = ('%s:%s'):format(res.commit.hash, res.commit.path)
+  local cmd = 'Gedit'
+  if mode == 'diff' then
+    -- Gvdiffsplit forces `vertical` into <mods>, so `:hor` needs Ghdiffsplit; vertical stays the default
+    cmd = (mods or ''):match '%f[%w]horizontal%f[%W]' and 'Ghdiffsplit' or 'Gvdiffsplit'
+  end
   run(function()
-    vim.cmd((mode == 'diff' and 'Gvdiffsplit ' or 'Gedit ') .. vim.fn.fnameescape(rev))
+    vim.cmd(('%s %s %s'):format(mods or '', cmd, vim.fn.fnameescape(rev)))
   end)
   if vim.api.nvim_buf_get_name(0):match '^fugitive://' then
     vim.b.git_prev_work_file = res.work_file
@@ -230,7 +236,7 @@ local function prev_command(mode, label)
       vim.notify(label .. ': expected a positive integer', vim.log.levels.WARN)
       return
     end
-    open_step(mode, label, n)
+    open_step(mode, label, n, opts.mods)
   end
 end
 
