@@ -135,6 +135,43 @@ local function resolve_step(label, delta)
   return { kind = 'commit', commit = commits[next_idx], idx = next_idx, total = #commits, work_file = work_file }
 end
 
+---Run `fn`, which swaps the buffer in the current window, keeping that window in diff mode.
+---@param fn fun()
+local function keep_diff(fn)
+  local win = vim.api.nvim_get_current_win()
+  -- Without the flag, fugitive's BufWinLeave autocmd skips its tab-wide `diffoff!`
+  local restore = vim.w[win].fugitive_diff_restore
+  vim.w[win].fugitive_diff_restore = nil
+  local view = vim.fn.winsaveview()
+  local ok, err = pcall(fn)
+  if vim.api.nvim_win_is_valid(win) then
+    vim.w[win].fugitive_diff_restore = restore
+    vim.api.nvim_win_call(win, function()
+      -- 'diff' is remembered per (window, buffer), so the new buffer arrives without it
+      vim.cmd 'diffthis'
+      -- Keep roughly the same spot instead of jumping to line 1 (scrollbind would drag the other side along)
+      view.lnum = math.min(view.lnum, vim.api.nvim_buf_line_count(0))
+      vim.fn.winrestview(view)
+    end)
+  end
+  if not ok then
+    error(err, 0)
+  end
+end
+
+---@param path string
+---@return integer? win another window in the current tab showing `path`
+local function find_other_win(path)
+  local real = vim.uv.fs_realpath(path)
+  local cur = vim.api.nvim_get_current_win()
+  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
+    if win ~= cur and name ~= '' and vim.uv.fs_realpath(name) == real then
+      return win
+    end
+  end
+end
+
 ---@param mode 'diff' | 'edit'
 ---@param label string
 ---@param delta integer
@@ -144,15 +181,32 @@ local function open_step(mode, label, delta)
     return
   end
 
+  -- Stepping inside a diff (e.g. [v after :GdiffPrev) keeps the diff with the other window(s)
+  local in_diff = mode == 'edit' and vim.wo.diff
+  local run = in_diff and keep_diff or function(fn)
+    fn()
+  end
+
   if res.kind == 'worktree' then
-    vim.cmd.edit(vim.fn.fnameescape(res.work_file))
+    local other = in_diff and find_other_win(res.work_file)
+    if other then
+      -- Already shown next to us: drop the blob window (fugitive's BufWinLeave ends the diff)
+      vim.cmd.close()
+      vim.api.nvim_set_current_win(other)
+    else
+      run(function()
+        vim.cmd.edit(vim.fn.fnameescape(res.work_file))
+      end)
+    end
     vim.notify(label .. ': returned to worktree file', vim.log.levels.INFO)
     return
   end
 
   -- [v / ]v come from the `User FugitiveBlob` autocmd (lua/config/autocmds.lua)
   local rev = ('%s:%s'):format(res.commit.hash, res.commit.path)
-  vim.cmd((mode == 'diff' and 'Gvdiffsplit ' or 'Gedit ') .. vim.fn.fnameescape(rev))
+  run(function()
+    vim.cmd((mode == 'diff' and 'Gvdiffsplit ' or 'Gedit ') .. vim.fn.fnameescape(rev))
+  end)
   if vim.api.nvim_buf_get_name(0):match '^fugitive://' then
     vim.b.git_prev_work_file = res.work_file
   end
