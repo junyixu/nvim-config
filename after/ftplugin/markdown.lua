@@ -27,11 +27,11 @@ vim.keymap.set('n', 'gO', function()
   }
 end, { buffer = 0, desc = 'Markdown headings (snacks)' })
 
--- gf: 光标在 [[wikilink]] 上时跳转，目标不存在则自动创建对应 .md；其余情况回退到内置 gf
+-- gf: 光标在 [[wikilink]] 上时跳转，目标不存在则自动创建对应 .md；其余情况回退到 util.gf (先解码 %20 再走内置 gf)
 if vim.bo.buftype == '' then
   vim.keymap.set('n', 'gf', function()
     if not require('junyi.markdown_wikilink').follow() then
-      vim.cmd.normal { args = { 'gf' }, bang = true }
+      require('util.gf').gf()
     end
-  end, { buffer = 0, desc = 'Follow or create [[wikilink]] (fallback builtin gf)' })
+  end, { buffer = 0, desc = 'Follow or create [[wikilink]] (fallback %20-aware gf)' })
 end

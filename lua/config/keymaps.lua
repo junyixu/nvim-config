@@ -100,6 +100,11 @@ nnoremap('<C-s>', '<CMD>w<CR>', { desc = 'Save current buffer' })
 -- 注意 <M-e> 在 cmdline 模式另有含义 (见下方 cedit), 两者模式不同不冲突.
 vim.keymap.set({ 'n', 'x' }, '<M-e>', '<C-y>', { desc = 'Scroll up one line (alias of <C-y>)' })
 
+-- gf: 文件名含 URL 编码 (%20 等) 时先解码再打开，否则回退内置 gf (见 lua/util/gf.lua)
+vim.keymap.set('n', 'gf', function()
+  require('util.gf').gf()
+end, { desc = 'gf with %XX (e.g. %20) decoding' })
+
 vim.keymap.set('c', '<M-e>', '<C-f>', { noremap = true, desc = '将 vim.opt.cedit 设置为 Alt-e' })
 vim.keymap.set('c', '<C-B>', '<Left>', { desc = 'Emacs-keys: Back one character' })
 vim.keymap.set('c', '<C-F>', '<Right>', { desc = 'Emacs-keys: Forward one character' })
