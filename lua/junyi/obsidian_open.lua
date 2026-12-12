@@ -3,9 +3,8 @@
 -- 依赖 Obsidian 自带的 CLI（`obsidian` 命令，设置 → General → CLI）。
 --   1. 往上找 .obsidian 目录确定 vault 根目录，vault 名取根目录 basename
 --   2. `obsidian vault=<name> eval code=...`：在最近使用的 leaf 里打开文件（复用当前 tab），
---      并把目标行滚动到屏幕中央。setEphemeralState / applyScroll 在阅读模式下时灵时不灵，
---      所以阅读模式直接根据渲染器的 section 高度计算并设置 scrollTop；编辑模式用
---      editor.scrollIntoView(range, true) 居中。
+--      再用 setEphemeralState({ line }) 滚动。openFile 的 eState 在首次加载时会被重置，
+--      所以等文件加载完再单独设置一次。
 --   3. 目标 vault 尚未打开时，CLI 会先打开该 vault 窗口，但窗口加载完成前 eval 会报
 --      `Command "eval" not found`，因此按固定间隔重试。
 
@@ -24,48 +23,15 @@ end
 ---@param line integer 0-based 行号
 ---@return string
 local function build_js(rel_path, line)
-  -- vim.json.encode 生成合法的 JS 字符串字面量；整段代码保持单行且不含反斜杠，
+  -- vim.json.encode 生成合法的 JS 字符串字面量；整段代码保持单行，
   -- 避免 CLI 把 `\n` / `\t` 转义成换行和制表符
   return table.concat({
-    'const sleep = ms => new Promise(r => setTimeout(r, ms));',
-    ('const L = %d;'):format(line),
     ('const f = app.vault.getAbstractFileByPath(%s);'):format(vim.json.encode(rel_path)),
     "if (!f) return 'ERR: file not indexed';",
     'const leaf = app.workspace.getMostRecentLeaf();',
     'if (leaf.view?.file?.path !== f.path) await leaf.openFile(f);',
-    'const v = leaf.view;',
-    -- 编辑模式（source / live preview）：CodeMirror 自带居中滚动
-    "if (v.getMode() === 'source') {",
-    '  const pos = { line: L, ch: 0 };',
-    '  v.editor.setCursor(pos); v.editor.scrollIntoView({ from: pos, to: pos }, true);',
-    "  return 'OK';",
-    '}',
-    -- 阅读模式：等渲染器算出各 section 高度
-    'const r = v.previewMode.renderer, s = r.previewEl;',
-    'for (let k = 0; k < 40 && !r.sections.some(x => x.height > 0); k++) await sleep(50);',
-    -- 找到包含目标行的 section，按行比例估计 section 内偏移
-    'const secs = r.sections;',
-    'const idx = secs.findIndex(x => x.end.line >= L);',
-    "if (idx < 0) { s.scrollTop = s.scrollHeight; return 'OK'; }",
-    'const sec = secs[idx];',
-    'const frac = Math.min(Math.max((L - sec.start.line) / (sec.end.line - sec.start.line + 1), 0), 1);',
-    -- 阅读模式是虚拟滚动：只有视口附近的 section 挂在 DOM 上，其余高度在渲染前只是估计值。
-    -- 因此反复迭代：以一个已挂载的 section 为锚点取真实位置，加上锚点到目标之间的高度，
-    -- 算出目标行的文档坐标并滚到中央；目标 section 渲染后位置稳定（偏差 < 2px）即停止
-    'for (let k = 0; k < 20; k++) {',
-    '  let a = sec.el?.isConnected ? idx : secs.findIndex(x => x.height > 0 && x.el?.isConnected);',
-    '  if (a < 0) a = 0;',
-    '  const anchorY = secs[a].el?.isConnected ? secs[a].el.getBoundingClientRect().top - s.getBoundingClientRect().top + s.scrollTop : 0;',
-    '  let y = anchorY;',
-    '  if (a <= idx) { for (let j = a; j < idx; j++) y += secs[j].height; } else { for (let j = idx; j < a; j++) y -= secs[j].height; }',
-    '  const h = sec.el?.isConnected ? sec.el.offsetHeight : sec.height;',
-    '  const want = Math.max(0, y + frac * h - s.clientHeight / 2);',
-    '  const stable = Math.abs(want - s.scrollTop) < 2;',
-    '  if (stable && a === idx) break;',
-    '  const before = s.scrollTop; s.scrollTop = want;',
-    '  if (a === idx && s.scrollTop === before) break;',
-    '  await sleep(100);',
-    '}',
+    'await new Promise(r => setTimeout(r, 300));',
+    ('leaf.setEphemeralState({ line: %d });'):format(line),
     "return 'OK';",
   }, ' ')
 end
