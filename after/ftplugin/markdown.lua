@@ -34,4 +34,9 @@ if vim.bo.buftype == '' then
       require('util.gf').gf()
     end
   end, { buffer = 0, desc = 'Follow or create [[wikilink]] (fallback %20-aware gf)' })
+
+  -- <localleader>o: 在 Obsidian 中打开当前笔记并滚动到光标行，见 lua/junyi/obsidian_open.lua
+  vim.keymap.set('n', '<localleader>o', function()
+    require('junyi.obsidian_open').open()
+  end, { buffer = 0, desc = 'Open in Obsidian at cursor line' })
 end
