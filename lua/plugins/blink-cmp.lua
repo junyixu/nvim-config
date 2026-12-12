@@ -6,6 +6,22 @@ return {
   lazy = true,
   event = 'VimEnter',
   version = '1.*',
+  keys = {
+    {
+      '<leader>t<Space>',
+      function()
+        local enabled = vim.g.blink_auto_show == false
+        vim.g.blink_auto_show = enabled
+        if not enabled then
+          pcall(function()
+            require('blink.cmp').hide()
+          end)
+        end
+        vim.notify('Blink auto-show ' .. (enabled and 'enabled' or 'disabled'), vim.log.levels.INFO)
+      end,
+      desc = '[T]oggle Blink auto-show',
+    },
+  },
   --- @module 'blink.cmp'
   --- @type blink.cmp.Config
   opts = {
@@ -98,7 +114,9 @@ return {
 
       -- want to set the following options
       menu = {
-        -- auto_show = false, -- only show menu on manual <C-space>
+        auto_show = function()
+          return vim.g.blink_auto_show ~= false
+        end,
         draw = {
           treesitter = { 'lsp' },
           columns = { { 'item_idx' }, { 'kind_icon' }, { 'label', 'label_description', gap = 1 } },
