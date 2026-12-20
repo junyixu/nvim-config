@@ -63,7 +63,11 @@ end
 local function scroll_to_cursor(client)
   -- tinymist 把 character 当作 Unicode 码点数，既不是字节也不是 UTF-16
   local pos = vim.lsp.util.make_position_params(0, 'utf-32').position
-  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = pos.line, character = pos.character }
+  -- 光标在行首缩进、标题 = 或列表标记上时 tinymist 找不到对应正文，不会跳转，改用标记后的第一个字符
+  local line = vim.api.nvim_get_current_line()
+  local marker = line:match '^%s*=+%s+' or line:match '^%s*[-+/]%s+' or line:match '^%s*'
+  local character = math.max(pos.character, #marker)
+  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = pos.line, character = character }
   exec(client, 'scrollPreview', { TASK_ID, target })
 end
 
@@ -174,6 +178,14 @@ function M.sync()
     end, 1000)
   end
   start(client)
+end
+
+-- 供跳转类映射使用：预览在运行时滚动到光标，否则什么都不做（不会启动预览）
+function M.follow()
+  local client = get_client(0)
+  if client and urls[client.id] then
+    M.sync()
+  end
 end
 
 function M.stop()

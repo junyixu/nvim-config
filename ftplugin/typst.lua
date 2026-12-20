@@ -35,6 +35,14 @@ vim.api.nvim_buf_create_user_command(0, 'TypstBrowseStop', tb.stop, {})
 
 vim.keymap.set('n', '<localleader>o', tb.sync, { buffer = true, desc = 'Typst: sync browser preview to cursor' })
 
+-- [[ / ]]: 与 textobjs.lua 的全局映射相同（跳标题），跳完后让浏览器预览跟随
+for key, motion in pairs { ['[['] = 'goto_previous_start', [']]'] = 'goto_next_start' } do
+  vim.keymap.set('n', key, function()
+    require('nvim-treesitter-textobjects.move')[motion]('@class.outer', 'textobjects')
+    tb.follow()
+  end, { buffer = true, desc = 'Typst: jump to heading and sync preview' })
+end
+
 vim.keymap.set('n', '<localleader>l', function()
   require('junyi/blog_lang').toggle()
 end, { buffer = true, desc = 'Blog: toggle zh/en note' })
