@@ -1,6 +1,6 @@
 -- 单 tab 自动跟随的 Typst 预览（基于 tinymist LSP 的 browsing preview）
 -- :TypstBrowse      启动预览，之后自动跟随当前 typst buffer；已启动时加 ! 重新打开浏览器 tab
---                   切换 buffer 时，等新文件编译完会自动滚动到光标
+--                   切换 buffer（等新文件编译完）或跳转（[[ ]] ]f G n <C-o> <C-t> 等）后自动滚动到光标
 -- :TypstBrowseSync  将浏览器预览滚动到当前光标位置（未启动时自动启动并定位），默认绑定 <localleader>o
 -- :TypstBrowseStop  关闭当前 tinymist client 上的浏览预览
 local M = {}
@@ -59,15 +59,41 @@ local function focus(client, buf)
   return false
 end
 
+-- tinymist 只能定位到正文；光标在公式、函数名、标题的 = 或空行上时不会滚动，所以取光标处或其后最近的正文，
+-- 后面没有正文时取最后一段
+---@return integer row, integer col 从 0 开始，col 为字节
+local function nearest_text()
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local row, col = cursor[1] - 1, cursor[2]
+  local parser = vim.treesitter.get_parser(0, 'typst', { error = false })
+  if not parser then
+    return row, col
+  end
+  local root = assert(parser:parse())[1]:root()
+  local query = vim.treesitter.query.parse('typst', '(text) @text')
+  for _, node in query:iter_captures(root, 0, row) do
+    local start_row, start_col, end_row, end_col = node:range()
+    if end_row > row or (end_row == row and end_col > col) then
+      if start_row < row or (start_row == row and start_col <= col) then
+        return row, col
+      end
+      return start_row, start_col
+    end
+  end
+  local last_row, last_col = row, col
+  for _, node in query:iter_captures(root, 0, 0, row + 1) do
+    last_row, last_col = node:start()
+  end
+  return last_row, last_col
+end
+
 ---@param client vim.lsp.Client
 local function scroll_to_cursor(client)
+  local row, col = nearest_text()
+  local line = vim.api.nvim_buf_get_lines(0, row, row + 1, false)[1]
   -- tinymist 把 character 当作 Unicode 码点数，既不是字节也不是 UTF-16
-  local pos = vim.lsp.util.make_position_params(0, 'utf-32').position
-  -- 光标在行首缩进、标题 = 或列表标记上时 tinymist 找不到对应正文，不会跳转，改用标记后的第一个字符
-  local line = vim.api.nvim_get_current_line()
-  local marker = line:match '^%s*=+%s+' or line:match '^%s*[-+/]%s+' or line:match '^%s*'
-  local character = math.max(pos.character, #marker)
-  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = pos.line, character = character }
+  local character = vim.str_utfindex(line, 'utf-32', col, false)
+  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = row, character = character }
   exec(client, 'scrollPreview', { TASK_ID, target })
 end
 
@@ -118,9 +144,21 @@ vim.lsp.handlers['tinymist/compileStatus'] = function(_, result, ctx)
   end
 end
 
+-- 让运行中的预览显示当前文件并滚动到光标
+---@param client vim.lsp.Client
+local function follow(client)
+  if focus(client, 0) then
+    scroll_after_compile(client)
+  elseif not pending then
+    scroll_to_cursor(client)
+  end
+end
+
+local augroup = vim.api.nvim_create_augroup('junyi_typst_browse', { clear = true })
+
 -- 收到过 focusMain 的 tinymist 不再自行推断当前文件，因此预览关闭后仍要继续跟随，否则新打开的文件没有诊断
 vim.api.nvim_create_autocmd('BufEnter', {
-  group = vim.api.nvim_create_augroup('junyi_typst_browse', { clear = true }),
+  group = augroup,
   callback = function(args)
     local client = get_client(args.buf)
     if client and focused[client.id] and focus(client, args.buf) and urls[client.id] then
@@ -129,12 +167,64 @@ vim.api.nvim_create_autocmd('BufEnter', {
   end,
 })
 
+-- 当前窗口自上次检查后是否发生过跳转：写入 jumplist 的移动，或 <C-o> / <C-i>
+-- 平时只比较 '' 标记，每次跳转都会更新它；只有连续的 <C-o> / <C-i> 不更新，这时才看 jumplist 下标。
+-- 不能随意调用 getjumplist()：光标在最近一次跳转的出发行（即标记所在行）时，它会删掉那条记录，<C-o> 就回不去了
+---@return boolean
+local function jumped()
+  local prev = vim.w.typst_browse_jump ---@type { mark: string, at_mark: boolean, lines: integer, idx: integer? }?
+  local cursor, mark = vim.fn.line '.', vim.fn.getpos "''"
+  local now = { mark = mark[2] .. ':' .. mark[3], at_mark = cursor == mark[2], lines = vim.fn.line '$' }
+
+  local same_lines = prev ~= nil and prev.lines == now.lines -- 增删行会让标记平移，不算跳转
+  local same_mark = same_lines and prev.mark == now.mark
+  -- 从标记处再次起跳时标记不变（如刚打开文件、光标在首行），改看是否离开了一行以上
+  local new_jump = same_lines and (not same_mark or (prev.at_mark and math.abs(cursor - mark[2]) > 1))
+
+  -- 仍在 <C-o> / <C-i> 回溯途中：没有新的跳转，所以在标记所在行读取也是安全的
+  local tracing = same_mark and not prev.at_mark and prev.idx ~= nil
+  -- 标记所在行被删后 mark[2] 为 0，不知道出发行在哪，也不读取
+  if tracing or (mark[2] > 0 and not now.at_mark and (prev == nil or new_jump or prev.at_mark or prev.idx)) then
+    local list, idx = unpack(vim.fn.getjumplist())
+    now.idx = idx < #list and idx or nil -- 仅在回溯途中有值
+  end
+  vim.w.typst_browse_jump = now
+  return new_jump or (tracing and prev.idx ~= now.idx)
+end
+
+local JUMP_DEBOUNCE_MS = 100 -- 连续跳转（如一路按 n）时只滚动到最后停下的位置
+local jump_timer = assert(vim.uv.new_timer())
+
+-- 跳转没有专门的事件。TextChanged 只用来在增删行后更新基准
+vim.api.nvim_create_autocmd({ 'CursorMoved', 'TextChanged' }, {
+  group = augroup,
+  pattern = '*.typ',
+  callback = function(args)
+    local client = get_client(args.buf)
+    if not client or not urls[client.id] or not jumped() or pending then
+      return
+    end
+    jump_timer:start(
+      JUMP_DEBOUNCE_MS,
+      0,
+      vim.schedule_wrap(function()
+        local current = get_client(0)
+        if current and urls[current.id] then
+          follow(current)
+        end
+      end)
+    )
+  end,
+})
+
 ---@param client vim.lsp.Client
 local function start(client)
+  pending = nil
   focus(client, 0)
   exec(client, 'startDefaultPreview', {}, function(result)
     local url = 'http://' .. result.staticServerAddr
     urls[client.id] = url
+    jumped() -- 记录基准
     vim.ui.open(url)
     notify('Typst browsing preview: ' .. url)
   end)
@@ -161,11 +251,7 @@ function M.sync()
     return
   end
   if urls[client.id] then
-    if focus(client, 0) then
-      scroll_after_compile(client)
-    elseif not pending then
-      scroll_to_cursor(client)
-    end
+    follow(client)
     return
   end
 
@@ -178,14 +264,6 @@ function M.sync()
     end, 1000)
   end
   start(client)
-end
-
--- 供跳转类映射使用：预览在运行时滚动到光标，否则什么都不做（不会启动预览）
-function M.follow()
-  local client = get_client(0)
-  if client and urls[client.id] then
-    M.sync()
-  end
 end
 
 function M.stop()
