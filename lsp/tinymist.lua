@@ -4,9 +4,14 @@ return {
   filetypes = { 'typst' },
   root_markers = { 'typst.toml', '.git' },
   settings = {
-    formatterMode = 'typstyle',   -- 或 'typstfmt'
+    formatterMode = 'typstyle', -- 或 'typstfmt'
     formatterPrintWidth = 100,
-    exportPdf = 'never',          -- 'onType' / 'onSave' / 'onDocumentHasTitle' / 'never'
+    exportPdf = 'never', -- 'onType' / 'onSave' / 'onDocumentHasTitle' / 'never'
     semanticTokens = 'enable',
+    preview = {
+      browsing = {
+        args = { '--data-plane-host=127.0.0.1:0', '--invert-colors=auto', '--no-open' },
+      },
+    },
   },
 }

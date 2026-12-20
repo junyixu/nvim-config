@@ -27,6 +27,14 @@ vim.api.nvim_buf_create_user_command(0, 'TypstLog', tw.open_log, {})
 
 vim.keymap.set('n', '<leader>tw', tw.toggle, { buffer = true, desc = 'Typst: toggle watch + zathura' })
 
+local tb = require 'junyi/typst_browse'
+
+vim.api.nvim_buf_create_user_command(0, 'TypstBrowse', tb.start, { bang = true })
+vim.api.nvim_buf_create_user_command(0, 'TypstBrowseSync', tb.sync, {})
+vim.api.nvim_buf_create_user_command(0, 'TypstBrowseStop', tb.stop, {})
+
+vim.keymap.set('n', '<localleader>o', tb.sync, { buffer = true, desc = 'Typst: sync browser preview to cursor' })
+
 vim.keymap.set('n', '<localleader>l', function()
   require('junyi/blog_lang').toggle()
 end, { buffer = true, desc = 'Blog: toggle zh/en note' })
