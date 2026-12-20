@@ -1,5 +1,6 @@
 -- 单 tab 自动跟随的 Typst 预览（基于 tinymist LSP 的 browsing preview）
 -- :TypstBrowse      启动预览，之后自动跟随当前 typst buffer；已启动时加 ! 重新打开浏览器 tab
+--                   切换 buffer 时，等新文件编译完会自动滚动到光标
 -- :TypstBrowseSync  将浏览器预览滚动到当前光标位置（未启动时自动启动并定位），默认绑定 <localleader>o
 -- :TypstBrowseStop  关闭当前 tinymist client 上的浏览预览
 local M = {}
@@ -47,11 +48,69 @@ end
 -- 每次 focusMain 都会触发重新编译，所以文件没变时不重复发送
 ---@param client vim.lsp.Client
 ---@param buf integer
+---@return boolean changed
 local function focus(client, buf)
   local path = vim.api.nvim_buf_get_name(buf)
   if focused[client.id] ~= path then
     focused[client.id] = path
     exec(client, 'focusMain', { path })
+    return true
+  end
+  return false
+end
+
+---@param client vim.lsp.Client
+local function scroll_to_cursor(client)
+  -- tinymist 把 character 当作 Unicode 码点数，既不是字节也不是 UTF-16
+  local pos = vim.lsp.util.make_position_params(0, 'utf-32').position
+  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = pos.line, character = pos.character }
+  exec(client, 'scrollPreview', { TASK_ID, target })
+end
+
+local FALLBACK_MS = 500 -- 一直没收到编译通知时，多久后直接滚动
+local RENDER_MS = 100 -- compileSuccess 先于新文档推送到浏览器，留出推送时间再滚动
+
+-- 切换文件后等编译完才执行的滚动，只保留最近一次
+---@type { client: vim.lsp.Client, buf: integer, path: string, compiling: boolean? }?
+local pending
+
+local function flush(request)
+  if pending ~= request then
+    return
+  end
+  pending = nil
+  if vim.api.nvim_get_current_buf() == request.buf and urls[request.client.id] and not request.client:is_stopped() then
+    scroll_to_cursor(request.client)
+  end
+end
+
+-- 此刻（BufEnter）光标可能还没恢复，预览也还是旧文件，所以推迟到 compileSuccess 再读光标并滚动
+---@param client vim.lsp.Client
+local function scroll_after_compile(client)
+  local request = { client = client, buf = vim.api.nvim_get_current_buf(), path = vim.api.nvim_buf_get_name(0) }
+  pending = request
+  vim.defer_fn(function()
+    if not request.compiling then
+      flush(request)
+    end
+  end, FALLBACK_MS)
+end
+
+-- 需要 lsp/tinymist.lua 中 compileStatus = 'enable'
+vim.lsp.handlers['tinymist/compileStatus'] = function(_, result, ctx)
+  local request = pending
+  -- result.path 相对于工作区根目录，如 /content/article/zh/foo.typ
+  if not request or ctx.client_id ~= request.client.id or not vim.endswith(request.path, result.path) then
+    return
+  end
+  if result.status == 'compiling' then
+    request.compiling = true
+  elseif result.status == 'compileSuccess' then
+    vim.defer_fn(function()
+      flush(request)
+    end, RENDER_MS)
+  elseif result.status == 'compileError' then
+    pending = nil
   end
 end
 
@@ -60,8 +119,8 @@ vim.api.nvim_create_autocmd('BufEnter', {
   group = vim.api.nvim_create_augroup('junyi_typst_browse', { clear = true }),
   callback = function(args)
     local client = get_client(args.buf)
-    if client and focused[client.id] then
-      focus(client, args.buf)
+    if client and focused[client.id] and focus(client, args.buf) and urls[client.id] then
+      scroll_after_compile(client)
     end
   end,
 })
@@ -97,16 +156,12 @@ function M.sync()
   if not client then
     return
   end
-  -- tinymist 把 character 当作 Unicode 码点数，既不是字节也不是 UTF-16
-  local pos = vim.lsp.util.make_position_params(0, 'utf-32').position
-  local target = { event = 'panelScrollTo', filepath = vim.api.nvim_buf_get_name(0), line = pos.line, character = pos.character }
-  local function scroll()
-    exec(client, 'scrollPreview', { TASK_ID, target })
-  end
-
   if urls[client.id] then
-    focus(client, 0)
-    scroll()
+    if focus(client, 0) then
+      scroll_after_compile(client)
+    elseif not pending then
+      scroll_to_cursor(client)
+    end
     return
   end
 
@@ -114,7 +169,9 @@ function M.sync()
   local event = 'tinymist/documentOutline'
   client.handlers[event] = function()
     client.handlers[event] = nil
-    vim.defer_fn(scroll, 1000)
+    vim.defer_fn(function()
+      scroll_to_cursor(client)
+    end, 1000)
   end
   start(client)
 end
