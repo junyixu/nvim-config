@@ -26,3 +26,7 @@ vim.api.nvim_buf_create_user_command(0, 'TypstWatchToggle', tw.toggle, {})
 vim.api.nvim_buf_create_user_command(0, 'TypstLog', tw.open_log, {})
 
 vim.keymap.set('n', '<leader>tw', tw.toggle, { buffer = true, desc = 'Typst: toggle watch + zathura' })
+
+vim.keymap.set('n', '<localleader>l', function()
+  require('junyi/blog_lang').toggle()
+end, { buffer = true, desc = 'Blog: toggle zh/en note' })
