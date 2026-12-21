@@ -10,6 +10,11 @@
 (call) @call.outer
 (call) @call.inner
 
+; 公式 (行内 + 行间);  [e  ]e  跳公式, a$  i$  选公式 (见 ftplugin/typst.lua)
+; inner 不含 $ 内侧空格: typst 靠这些空格区分行内/行间, ci$ 不应改变公式类型
+(math) @math.outer
+(math (formula) @math.inner)
+
 ; 循环
 (for) @loop.outer
 (for) @loop.inner

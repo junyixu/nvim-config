@@ -38,3 +38,42 @@ vim.keymap.set('n', '<localleader>o', tb.sync, { buffer = true, desc = 'Typst: s
 vim.keymap.set('n', '<localleader>l', function()
   require('junyi/blog_lang').toggle()
 end, { buffer = true, desc = 'Blog: toggle zh/en note' })
+
+-- a$ / i$: mini.ai 默认只按字符配对相邻的两个 $, 分不清开头和结尾, 这里改用 treesitter 的 math 节点
+local math_spec = require('mini.ai').gen_spec.treesitter { a = '@math.outer', i = '@math.inner' }
+
+-- 光标在公式内、但不在正文上 (两端的 $ 或内侧空格) 时, 返回该公式正文的区域, 避免 i$ 选到下一个公式
+local function inner_math_at_edge(parser)
+  local cursor = vim.api.nvim_win_get_cursor(0)
+  local row, col = cursor[1] - 1, cursor[2]
+  -- 不用 get_node(): 它按零宽位置查找, 光标在开头的 $ 上时会落到左边相邻的节点
+  local node = parser:named_node_for_range { row, col, row, col + 1 }
+  while node and node:type() ~= 'math' do
+    node = node:parent()
+  end
+  if not node then
+    return
+  end
+
+  local formula = node:named_child(0)
+  if not formula then -- 空公式 $ $: 没有 to 表示空区域, ci$ 在开头的 $ 之后插入
+    local srow, scol = node:start()
+    return { from = { line = srow + 1, col = scol + 2 } }
+  end
+
+  if vim.treesitter.is_in_node_range(formula, row, col) then
+    return
+  end
+  local srow, scol, erow, ecol = formula:range()
+  return { from = { line = srow + 1, col = scol + 1 }, to = { line = erow + 1, col = ecol } }
+end
+
+vim.b.miniai_config = {
+  custom_textobjects = {
+    ['$'] = function(ai_type, ...)
+      local parser = assert(vim.treesitter.get_parser(0, 'typst'))
+      parser:parse() -- mini.ai 只读已有的语法树, 不会自己解析
+      return ai_type == 'i' and inner_math_at_edge(parser) or math_spec(ai_type, ...)
+    end,
+  },
+}

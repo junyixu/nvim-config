@@ -74,6 +74,8 @@ return {
         ['[I'] = { query = '@conditional.outer', func = move.goto_previous_end },
         ['[f'] = { query = '@call.outer', func = move.goto_previous_start },
         [']f'] = { query = '@call.outer', func = move.goto_next_start },
+        ['[e'] = { query = '@math.outer', func = move.goto_previous_start }, -- equation，目前仅 typst 有 @math 查询
+        [']e'] = { query = '@math.outer', func = move.goto_next_start },
       }
 
       for key, conf in pairs(move_maps) do
