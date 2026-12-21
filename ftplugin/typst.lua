@@ -39,6 +39,11 @@ vim.keymap.set('n', '<localleader>l', function()
   require('junyi/blog_lang').toggle()
 end, { buffer = true, desc = 'Blog: toggle zh/en note' })
 
+-- 固定在窗口角落的公式预览, 边改边刷新 (<localleader>p 是跟着光标的一次性预览)
+vim.keymap.set('n', '<localleader>tp', function()
+  require('junyi/typst_math_preview').toggle()
+end, { buffer = true, desc = 'Typst: toggle pinned math preview' })
+
 -- a$ / i$: mini.ai 默认只按字符配对相邻的两个 $, 分不清开头和结尾, 这里改用 treesitter 的 math 节点
 local math_spec = require('mini.ai').gen_spec.treesitter { a = '@math.outer', i = '@math.inner' }
 
