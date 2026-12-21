@@ -386,6 +386,38 @@ local function markdown_todos_picker(opts)
   require('snacks').picker.grep(vim.tbl_deep_extend('force', picker_opts, opts))
 end
 
+-- 公式预览是否持续开启 (光标碰到公式就弹出), 这里是启动时的默认值, 运行时用 <leader>tp 切换
+local math_always = false
+
+-- 注意: 运行时必须改 Snacks.image.config, 它是 setup 时 deepcopy 出来的, 改 opts 或 Snacks.config.image 都不生效
+
+--- 只预览一次光标下的公式, 光标一动就消失
+local function peek_math()
+  local image = require('snacks').image
+  image.config.math.enabled = true
+  image.doc.hover()
+  -- 查找是异步的, 同一范围的回调按顺序执行, 所以这里一定在 hover 找完公式之后才还原.
+  -- 还原后 snacks 在下一次 CursorMoved 找不到公式, 会自己关掉浮窗
+  image.doc.at_cursor(function(src)
+    image.config.math.enabled = math_always
+    if not src then
+      vim.notify('No math or image under cursor', vim.log.levels.INFO)
+    end
+  end)
+end
+
+local function toggle_math()
+  local image = require('snacks').image
+  math_always = not math_always
+  image.config.math.enabled = math_always
+  -- 先关掉旧浮窗; 开启时立刻预览光标下的公式, 不必等下一次 CursorMoved
+  image.doc.hover_close()
+  if math_always and vim.b.snacks_image_attached then
+    image.doc.hover()
+  end
+  vim.notify('Math preview ' .. (math_always and 'enabled' or 'disabled'), vim.log.levels.INFO)
+end
+
 return {
   {
     'junyixu/snacks.nvim',
@@ -526,6 +558,8 @@ return {
         end,
         desc = '[T]oggle [E]xplorer',
       },
+      { '<localleader>p', peek_math, desc = '[P]eek math image once' },
+      { '<leader>tp', toggle_math, desc = '[T]oggle math [P]review' },
     },
     init = function()
       vim.api.nvim_create_user_command('Marks', function()
@@ -578,7 +612,7 @@ return {
       image = {
         enabled = vim.g.snacks_image_enabled,
         math = {
-          enabled = false, -- enable math expression rendering
+          enabled = math_always, -- 默认值见文件上方的 math_always
           -- in the templates below, `${header}` comes from any section in your document,
           -- between a start/end header comment. Comment syntax is language-specific.
           -- * start comment: `// snacks: header start`
