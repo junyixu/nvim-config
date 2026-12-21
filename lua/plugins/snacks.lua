@@ -1,389 +1,134 @@
-local function clamp_buf_pos(buf, pos)
-  if type(pos) ~= 'table' then
-    return pos
-  end
-  local lnum = tonumber(pos[1]) or 0
-  local col = tonumber(pos[2]) or 0
-  if lnum <= 0 then
-    return pos
-  end
-
-  if not (vim.api.nvim_buf_is_valid(buf) and vim.api.nvim_buf_is_loaded(buf)) then
-    return pos
-  end
-
-  local line_count = vim.api.nvim_buf_line_count(buf)
-  if line_count < 1 then
-    line_count = 1
-  end
-  if lnum > line_count then
-    lnum = line_count
-  elseif lnum < 1 then
-    lnum = 1
-  end
-
-  col = math.max(col, 0)
-  local line = ''
-  if vim.api.nvim_buf_is_valid(buf) then
-    line = vim.api.nvim_buf_get_lines(buf, lnum - 1, lnum, false)[1] or ''
-  end
-  col = math.min(col, #line)
-
-  return { lnum, col }
-end
-
-local function win_set_numbers(win, number, relativenumber)
-  if not (win and vim.api.nvim_win_is_valid(win)) then
-    return
-  end
-  vim.wo[win].number = number
-  vim.wo[win].relativenumber = relativenumber
-end
-
-local function buf_set_numbers(buf, number, relativenumber)
-  if not (buf and vim.api.nvim_buf_is_valid(buf)) then
-    return
-  end
-  for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-    pcall(win_set_numbers, win, number, relativenumber)
+--- 生成打开某个 picker 的回调, 给 keymap 和用户命令用
+local function pick(source, opts)
+  return function()
+    require('snacks').picker.pick(source, vim.deepcopy(opts or {}))
   end
 end
 
-local function win_disable_numbers_for_terminal(win, expected_buf)
-  if not (win and vim.api.nvim_win_is_valid(win)) then
-    return
-  end
-  vim.api.nvim_win_call(win, function()
-    local current_buf = vim.api.nvim_win_get_buf(win)
-    if expected_buf ~= nil and current_buf ~= expected_buf then
-      return
-    end
-    if not (current_buf and vim.api.nvim_buf_is_valid(current_buf) and vim.bo[current_buf].buftype == 'terminal') then
-      return
-    end
-
-    if vim.w._snacks_term_saved_number == nil then
-      -- Terminal windows often start with `nonumber` from Neovim defaults.
-      -- For restoring to a normal buffer, use the global defaults instead of
-      -- capturing the current terminal window state.
-      vim.w._snacks_term_saved_number = vim.o.number
-      vim.w._snacks_term_saved_relativenumber = vim.o.relativenumber
-    end
-    vim.wo.number = false
-    vim.wo.relativenumber = false
-  end)
-end
-
-local function win_restore_numbers_if_saved(win)
-  if not (win and vim.api.nvim_win_is_valid(win)) then
-    return
-  end
-  vim.api.nvim_win_call(win, function()
-    if vim.w._snacks_term_saved_number == nil and vim.w._snacks_term_saved_relativenumber == nil then
-      return
-    end
-    local buf = vim.api.nvim_get_current_buf()
-    if vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == 'terminal' then
-      return
-    end
-    vim.wo.number = vim.o.number
-    vim.wo.relativenumber = vim.o.relativenumber
-    vim.w._snacks_term_saved_number = nil
-    vim.w._snacks_term_saved_relativenumber = nil
-  end)
-end
-
-local function tab_restore_numbers_if_saved(tab)
-  if not (tab and vim.api.nvim_tabpage_is_valid(tab)) then
-    return
-  end
-  for _, win in ipairs(vim.api.nvim_tabpage_list_wins(tab)) do
-    local cfg = vim.api.nvim_win_get_config(win)
-    if cfg.relative == '' then
-      win_restore_numbers_if_saved(win)
-    end
-  end
-end
-
-local function is_terminal_item(item)
-  if not item then
-    return false
-  end
-  if item.buftype == 'terminal' then
-    return true
-  end
-  local buf = item.buf
-  if buf and vim.api.nvim_buf_is_valid(buf) and vim.bo[buf].buftype == 'terminal' then
-    return true
-  end
-  if type(item.name) == 'string' and item.name:match '^term://' then
-    return true
-  end
-  if type(item.file) == 'string' and item.file:match '^term://' then
-    return true
-  end
-  return false
-end
-
-local function buffers_transform(item)
-  if is_terminal_item(item) then
-    item.pos = nil
-    return item
-  end
-  if item and item.buf and item.pos then
-    item.pos = clamp_buf_pos(item.buf, item.pos)
-  end
-  return item
-end
-
-local function terminal_aware_jump(picker, item, action)
-  local ok_selected, selected = pcall(function()
-    return picker:selected { fallback = true }
-  end)
-  if ok_selected and type(selected) == 'table' then
-    for _, it in ipairs(selected) do
-      if is_terminal_item(it) then
-        it.pos = nil
-      elseif it and it.buf and it.pos then
-        it.pos = clamp_buf_pos(it.buf, it.pos)
-      end
-    end
-  end
-
-  local cmd = action and action.cmd or 'edit'
-  local origin_win = picker and picker.main or nil
-
-  -- Special-case terminal buffers: don't set cursor positions, and prefer
-  -- reusing an existing terminal window (Telescope-like behavior).
-  local first = ok_selected and selected and selected[1] or nil
-  if is_terminal_item(first) and first and first.buf and vim.api.nvim_buf_is_valid(first.buf) then
-    local buf = first.buf
-    vim.bo[buf].buflisted = true
-
-    if picker.opts.jump and picker.opts.jump.close then
-      picker:close()
-    else
-      vim.api.nvim_set_current_win(picker.main)
-    end
-
-    local current_tab = vim.api.nvim_get_current_tabpage()
-    for _, win in ipairs(vim.fn.win_findbuf(buf)) do
-      if vim.api.nvim_win_is_valid(win) then
-        local cfg = vim.api.nvim_win_get_config(win)
-        if cfg.relative == '' and vim.api.nvim_win_get_tabpage(win) == current_tab then
-          vim.api.nvim_set_current_win(win)
-          win_disable_numbers_for_terminal(win, buf)
-          vim.schedule(function()
-            win_disable_numbers_for_terminal(win, buf)
-          end)
-          return
-        end
-      end
-    end
-
-    local open_cmd = ({
-      edit = 'buffer',
-      split = 'sbuffer',
-      vsplit = 'vert sbuffer',
-      tab = 'tab sbuffer',
-      drop = 'buffer',
-      tabdrop = 'tab sbuffer',
-    })[cmd] or 'buffer'
-
-    vim.cmd(('%s %d'):format(open_cmd, buf))
-    local win = vim.api.nvim_get_current_win()
-    win_disable_numbers_for_terminal(win, buf)
-    vim.schedule(function()
-      win_disable_numbers_for_terminal(win, buf)
-    end)
-    return
-  end
-
-  local actions = require 'snacks.picker.actions'
-  local ok, err = pcall(actions.jump, picker, item, action or {})
-  if not ok then
-    if type(err) == 'string' and err:match 'Cursor position outside buffer' then
-      local retry_ok, retry_selected = pcall(function()
-        return picker:selected { fallback = true }
-      end)
-      if retry_ok and type(retry_selected) == 'table' then
-        for _, it in ipairs(retry_selected) do
-          it.pos = nil
-        end
-      end
-      ok, err = pcall(actions.jump, picker, item, action or {})
-    end
-  end
-  if not ok then
-    error(err)
-  end
-
+-- snacks 预览过的 buffer 再次显示时, number/signcolumn/winhighlight 会被重置成全局值
+-- (snacks/picker/core/preview.lua 的 BufWinEnter), terminal 因此冒出行号.
+-- 这里抢先清掉它的标记, 改为恢复 Neovim 在 TermOpen 时设置的窗口选项.
+-- 必须用 vim.wo[win][0] (:setlocal); vim.wo.number 等价于 :set, 会连全局值一起改掉
+local function restore_terminal_wo(ev)
   local win = vim.api.nvim_get_current_win()
-  local buf = vim.api.nvim_get_current_buf()
-  local opened_is_terminal = vim.bo[buf].buftype == 'terminal'
-
-  if opened_is_terminal then
-    win_disable_numbers_for_terminal(win, buf)
-    vim.schedule(function()
-      buf_set_numbers(buf, false, false)
-      win_disable_numbers_for_terminal(win, buf)
-    end)
+  local is_float = vim.api.nvim_win_get_config(win).relative ~= ''
+  if is_float or vim.bo[ev.buf].buftype ~= 'terminal' or not vim.b[ev.buf].snacks_previewed then
     return
   end
-
-  local post_tab = vim.api.nvim_get_current_tabpage()
-  local post_win = win
-  vim.schedule(function()
-    -- Restore for the destination window, and also any other windows in the tab
-    -- that were previously "terminal-styled" by Snacks.
-    win_restore_numbers_if_saved(post_win)
-    tab_restore_numbers_if_saved(post_tab)
-  end)
-  -- Some Lua callbacks may toggle window options after the jump; run again.
-  vim.defer_fn(function()
-    pcall(win_restore_numbers_if_saved, post_win)
-    pcall(tab_restore_numbers_if_saved, post_tab)
-  end, 10)
+  vim.b[ev.buf].snacks_previewed = nil
+  local wo = vim.wo[win][0]
+  wo.number = false
+  wo.relativenumber = false
+  wo.signcolumn = 'no'
+  wo.foldcolumn = '0'
+  wo.wrap = false
+  wo.list = false
+  wo.cursorline = vim.go.cursorline
+  wo.winhighlight = 'StatusLine:StatusLineTerm,StatusLineNC:StatusLineTermNC'
 end
 
-local function get_tabs()
-  local tabs = {}
-  local tabpages = vim.api.nvim_list_tabpages()
-  for i, tabpage in ipairs(tabpages) do
-    local wins = vim.api.nvim_tabpage_list_wins(tabpage)
-    local cur_win = vim.api.nvim_tabpage_get_win(tabpage)
-    local cur_buf = vim.api.nvim_win_get_buf(cur_win)
-    local cur_name = vim.fn.fnamemodify(vim.api.nvim_buf_get_name(cur_buf), ':t')
-    if cur_name == '' then
-      cur_name = '[No Name]'
-    end
+-- buffers 的 pos 是打开 picker 时记下的, 跳转时可能已经越界, 报 "Invalid cursor line: out of range":
+--   * terminal: 预览会把它缩到浮窗的高度, 行数随之变少
+--   * 未加载的 buffer (行数为 0): 文件可能已在磁盘上变短
+-- 去掉 pos 后由 :buffer 自己回到上次的位置
+local function drop_stale_pos(item)
+  if item.buftype == 'terminal' or item.pos[1] > vim.api.nvim_buf_line_count(item.buf) then
+    item.pos = nil
+  end
+end
 
-    local preview_lines = {}
-    local search_parts = { tostring(i), cur_name }
-    table.insert(preview_lines, ('Tab %d: %d window%s'):format(i, #wins, #wins == 1 and '' or 's'))
-    table.insert(preview_lines, ('%-6s %-8s %s'):format('WinID', 'Buf#', 'File'))
-    table.insert(preview_lines, string.rep('-', 40))
+--- 列出所有 tab, 可按 tab 内任意窗口的文件名搜索; normal 模式下 d 关闭 tab
+local function tabs_picker()
+  local function win_name(win, mods)
+    local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
+    return name == '' and '[No Name]' or vim.fn.fnamemodify(name, mods)
+  end
+
+  local items = {}
+  for i, tab in ipairs(vim.api.nvim_list_tabpages()) do
+    local wins = vim.api.nvim_tabpage_list_wins(tab)
+    local cur_win = vim.api.nvim_tabpage_get_win(tab)
+    local cur_name = win_name(cur_win, ':t')
+    local search = { i, cur_name }
+    local preview = {
+      ('Tab %d: %d window%s'):format(i, #wins, #wins == 1 and '' or 's'),
+      '   WinID  Buf#     File',
+      ('-'):rep(40),
+    }
     for _, win in ipairs(wins) do
-      local win_buf = vim.api.nvim_win_get_buf(win)
-      local bufname = vim.api.nvim_buf_get_name(win_buf)
-      if bufname == '' then
-        bufname = '[No Name]'
-      end
-      local rel = vim.fn.fnamemodify(bufname, ':~:.')
-      local base = vim.fn.fnamemodify(bufname, ':t')
-      table.insert(search_parts, rel)
-      table.insert(search_parts, base)
-      local win_marker = (win == cur_win) and '->' or '  '
-      table.insert(preview_lines, ('%s %-6d %-8d %s'):format(win_marker, win, win_buf, rel))
+      local path = win_name(win, ':~:.')
+      table.insert(search, path)
+      table.insert(preview, ('%s %-6d %-8d %s'):format(win == cur_win and '->' or '  ', win, vim.api.nvim_win_get_buf(win), path))
     end
-    if #wins == 0 then
-      table.insert(preview_lines, 'No windows in tab')
-    end
-
-    table.insert(tabs, {
-      idx = i,
+    table.insert(items, {
       tabnr = i,
-      tabpage = tabpage,
       label = ('Tab %d: %s'):format(i, cur_name),
-      text = table.concat(search_parts, ' '),
-      preview = {
-        text = table.concat(preview_lines, '\n'),
-        ft = 'text',
-      },
+      text = table.concat(search, ' '),
+      preview = { text = table.concat(preview, '\n'), ft = 'text' },
     })
   end
-  return tabs
-end
 
-local function tabs_picker()
+  --- 关闭 picker 后对选中的 tab 执行 cmd
+  local function on_tab(cmd)
+    return function(picker, item)
+      picker:close()
+      if item then
+        vim.cmd[cmd] { args = { item.tabnr } }
+      end
+    end
+  end
+
   require('snacks').picker {
     title = 'Tabs',
-    items = get_tabs(),
+    items = items,
     format = function(item)
       return { { item.label, 'SnacksPickerLabel' } }
     end,
-    matcher = { fuzzy = true, smartcase = true },
-    confirm = function(picker, item)
-      picker:close()
-      vim.cmd(('tabnext %d'):format(item.tabnr))
-    end,
     preview = 'preview',
-    actions = {
-      close_tab = function(picker, item)
-        picker:close()
-        vim.cmd(('tabclose %d'):format(item.tabnr))
-      end,
-    },
-    win = {
-      input = {
-        keys = {
-          ['d'] = { 'close_tab', mode = { 'n' } },
-        },
-      },
-    },
+    confirm = on_tab 'tabnext',
+    actions = { close_tab = on_tab 'tabclose' },
+    win = { input = { keys = { d = { 'close_tab', mode = 'n' } } } },
   }
 end
 
-local function recent_markdown_files(cwd, days)
-  local res = vim
-    .system(
-      { 'find', '.', '-path', '*/.*', '-prune', '-o', '-type', 'f', '-name', '*.md', '-mtime', '-' .. days, '-printf', '%P\n' },
-      {
-        cwd = cwd,
-        text = true,
-      }
-    )
-    :wait()
-  if res.code ~= 0 then
-    return nil, res.stderr
-  end
-  return vim.split(res.stdout or '', '\n', { trimempty = true })
-end
-
-local function markdown_todos_picker(opts)
-  opts = opts or {}
-  local cwd = vim.fs.normalize(opts.cwd or vim.fn.getcwd())
-  local real_cwd = vim.uv.fs_realpath(cwd) or cwd
-  local home = vim.fs.normalize(vim.env.HOME or '~')
-  local real_home = vim.uv.fs_realpath(home) or home
-  if real_cwd == '/' or real_cwd == real_home then
+--- 在 cwd 的 Markdown 里搜未完成的 todo (`- [ ] ...`)
+---@param days integer 只搜最近几天修改过的文件, 0 表示全部
+local function markdown_todos_picker(days)
+  local cwd = vim.fn.getcwd()
+  local real_cwd = vim.uv.fs_realpath(cwd)
+  if real_cwd == '/' or real_cwd == vim.uv.fs_realpath(vim.env.HOME) then
     vim.notify('MarkdownTodos: refusing to search in ' .. cwd, vim.log.levels.ERROR)
     return
   end
 
-  local days = opts.days
-  if days == nil then
-    days = 5
-  end
-
-  local picker_opts = {
-    title = days and days > 0 and ('Markdown Todos (%dd)'):format(days) or 'Markdown Todos',
+  local opts = {
+    title = 'Markdown Todos',
     cwd = cwd,
     search = [[^\s*[-*+]\s*\[ \]\s+\S]],
-    regex = true,
     live = false,
     supports_live = false,
   }
-
-  if days and days > 0 then
-    local files, err = recent_markdown_files(cwd, days)
-    if not files then
-      vim.notify('MarkdownTodos: find failed: ' .. (err or ''), vim.log.levels.ERROR)
+  if days > 0 then
+    local cmd = { 'find', '.', '-path', '*/.*', '-prune', '-o', '-type', 'f', '-name', '*.md', '-mtime', '-' .. days, '-printf', '%P\n' }
+    local res = vim.system(cmd, { cwd = cwd, text = true }):wait()
+    if res.code ~= 0 then
+      vim.notify('MarkdownTodos: find failed: ' .. res.stderr, vim.log.levels.ERROR)
       return
     end
-    if #files == 0 then
+    opts.dirs = vim.split(res.stdout, '\n', { trimempty = true })
+    if #opts.dirs == 0 then
       vim.notify(('No markdown files modified in the last %d days'):format(days), vim.log.levels.INFO)
       return
     end
-    picker_opts.dirs = files
-    picker_opts.transform = function(item)
+    opts.title = ('Markdown Todos (%dd)'):format(days)
+    -- 指定 dirs 时 snacks 不会给 item 设 cwd, 而上面的路径都是相对 cwd 的
+    opts.transform = function(item)
       item.cwd = cwd
     end
   else
-    picker_opts.glob = '*.md'
+    opts.glob = '*.md'
   end
-
-  require('snacks').picker.grep(vim.tbl_deep_extend('force', picker_opts, opts))
+  require('snacks').picker.grep(opts)
 end
 
 -- 公式预览是否持续开启 (光标碰到公式就弹出), 这里是启动时的默认值, 运行时用 <leader>tp 切换
@@ -420,59 +165,17 @@ end
 
 return {
   {
-    'junyixu/snacks.nvim',
+    'folke/snacks.nvim',
     priority = 1000,
     lazy = false,
     keys = {
-      {
-        '<leader>fh',
-        function()
-          require('snacks').picker.help()
-        end,
-        desc = '[F]ind [H]elp',
-      },
-      {
-        '<leader>fk',
-        function()
-          require('snacks').picker.keymaps()
-        end,
-        desc = '[F]ind [K]eymaps',
-      },
-      {
-        '<leader>ff',
-        function()
-          require('snacks').picker.files()
-        end,
-        desc = '[F]ind [F]iles',
-      },
-      {
-        '<leader>fs',
-        function()
-          require('snacks').picker()
-        end,
-        desc = '[F]ind [S]elect Picker',
-      },
-      {
-        '<leader>fw',
-        function()
-          require('snacks').picker.grep_word()
-        end,
-        desc = '[F]ind current [W]ord',
-      },
-      {
-        '<leader>fg',
-        function()
-          require('snacks').picker.grep()
-        end,
-        desc = '[F]ind by [G]rep',
-      },
-      {
-        '<leader>fd',
-        function()
-          require('snacks').picker.diagnostics()
-        end,
-        desc = '[F]ind [D]iagnostics',
-      },
+      { '<leader>fh', pick 'help', desc = '[F]ind [H]elp' },
+      { '<leader>fk', pick 'keymaps', desc = '[F]ind [K]eymaps' },
+      { '<leader>ff', pick 'files', desc = '[F]ind [F]iles' },
+      { '<leader>fs', pick 'pickers', desc = '[F]ind [S]elect Picker' },
+      { '<leader>fw', pick 'grep_word', desc = '[F]ind current [W]ord' },
+      { '<leader>fg', pick 'grep', desc = '[F]ind by [G]rep' },
+      { '<leader>fd', pick 'diagnostics', desc = '[F]ind [D]iagnostics' },
       {
         '<leader>fr',
         function()
@@ -480,143 +183,63 @@ return {
         end,
         desc = '[F]ind [R]esume',
       },
-      {
-        '<leader>f.',
-        function()
-          require('snacks').picker.recent()
-        end,
-        desc = '[F]ind Recent Files ("." for repeat)',
-      },
-      {
-        '<leader><leader>',
-        function()
-          require('snacks').picker.buffers()
-        end,
-        desc = '[ ] Find existing buffers',
-      },
-
-      {
-        '<leader>/',
-        function()
-          require('snacks').picker.lines()
-        end,
-        desc = '[/] Fuzzily search in current buffer',
-      },
-      {
-        '<leader>f/',
-        function()
-          require('snacks').picker.grep_buffers()
-        end,
-        desc = '[F]ind [/] in Open Files',
-      },
-
-      {
-        '<leader>fn',
-        function()
-          require('snacks').picker.files { cwd = vim.fn.stdpath 'config' }
-        end,
-        desc = '[F]ind [N]eovim files',
-      },
-      {
-        '<leader>fp',
-        function()
-          require('snacks').picker.files { cwd = vim.fs.joinpath(vim.fn.stdpath 'data', 'lazy') }
-        end,
-        desc = '[F]ind Neovim [P]lug files',
-      },
-      {
-        '<leader>ft',
-        tabs_picker,
-        desc = '[F]ind [T]abs (fuzzy)',
-      },
+      { '<leader>f.', pick 'recent', desc = '[F]ind Recent Files ("." for repeat)' },
+      { '<leader><leader>', pick 'buffers', desc = '[ ] Find existing buffers' },
+      { '<leader>/', pick 'lines', desc = '[/] Fuzzily search in current buffer' },
+      { '<leader>f/', pick 'grep_buffers', desc = '[F]ind [/] in Open Files' },
+      { '<leader>fn', pick('files', { cwd = vim.fn.stdpath 'config' }), desc = '[F]ind [N]eovim files' },
+      { '<leader>fp', pick('files', { cwd = vim.fs.joinpath(vim.fn.stdpath 'data', 'lazy') }), desc = '[F]ind Neovim [P]lug files' },
+      { '<leader>ft', tabs_picker, desc = '[F]ind [T]abs (fuzzy)' },
       {
         '<leader>fT',
         function()
-          markdown_todos_picker()
+          markdown_todos_picker(5)
         end,
         desc = '[F]ind Markdown [T]odos',
       },
-      {
-        '<leader>fN',
-        function()
-          require('snacks').picker.notifications()
-        end,
-        desc = '[F]ind [N]otification history',
-      },
-      {
-        '<leader>fm',
-        function()
-          require('snacks').picker.marks()
-        end,
-        desc = '[F]ind [M]arks',
-      },
-      {
-        '<leader>te',
-        function()
-          -- ~/.local/share/nvim/lazy/snacks.nvim/doc/snacks.nvim-explorer.txt:19
-          require('snacks').explorer.open()
-        end,
-        desc = '[T]oggle [E]xplorer',
-      },
+      { '<leader>fN', pick 'notifications', desc = '[F]ind [N]otification history' },
+      { '<leader>fm', pick 'marks', desc = '[F]ind [M]arks' },
+      { '<leader>te', pick 'explorer', desc = '[T]oggle [E]xplorer' },
       { '<localleader>p', peek_math, desc = '[P]eek math image once' },
       { '<leader>tp', toggle_math, desc = '[T]oggle math [P]review' },
     },
     init = function()
-      vim.api.nvim_create_user_command('Marks', function()
-        require('snacks').picker.marks()
-      end, { desc = 'Fuzzy search marks (snacks picker)' })
-      vim.api.nvim_create_user_command('MarkdownTodos', function(cmd_opts)
-        local days = cmd_opts.args ~= '' and tonumber(cmd_opts.args) or 5
+      vim.api.nvim_create_autocmd('BufWinEnter', {
+        desc = 'Restore terminal window options after a snacks preview',
+        group = vim.api.nvim_create_augroup('SnacksTerminalWo', { clear = true }),
+        callback = restore_terminal_wo,
+      })
+      vim.api.nvim_create_user_command('Marks', pick 'marks', { desc = 'Fuzzy search marks (snacks picker)' })
+      vim.api.nvim_create_user_command('MarkdownTodos', function(cmd)
+        local days = tonumber(cmd.args == '' and 5 or cmd.args)
         if not days then
           vim.notify('MarkdownTodos: expected number of days (0 for all)', vim.log.levels.WARN)
           return
         end
-        markdown_todos_picker { days = days }
+        markdown_todos_picker(days)
       end, { nargs = '?', desc = 'Fuzzy search unfinished Markdown todos in cwd (default: last 5 days, 0 for all)' })
     end,
+    -- 没列出的模块 (dashboard, indent, scroll, ...) 默认就是关闭的
     ---@type snacks.Config
     opts = {
-      -- your configuration comes here
-      -- or leave it empty to use the default settings
-      -- refer to the configuration section below
-      bigfile = { enabled = false },
-      dashboard = { enabled = false },
       explorer = { enabled = true },
-      indent = { enabled = false },
       input = { enabled = true },
+      notifier = { enabled = true },
       picker = {
         enabled = true,
-        ---@type snacks.picker.matcher.Config
-        matcher = {
-          frecency = true, -- frecency bonus
-        },
-        actions = {
-          confirm = terminal_aware_jump,
-          jump = terminal_aware_jump,
-        },
+        matcher = { frecency = true },
         sources = {
           buffers = {
-            transform = buffers_transform,
-            jump = { reuse_win = true },
+            transform = drop_stale_pos,
+            jump = { reuse_win = true }, -- buffer 已经在当前 tab 显示时, 直接跳到那个窗口
           },
         },
       },
-      notifier = {
-        enabled = true,
-        timeout = 3000,
-      },
-      quickfile = { enabled = false },
-      scope = { enabled = false },
-      scroll = { enabled = false },
-      statuscolumn = { enabled = false },
       image = {
         enabled = vim.g.snacks_image_enabled,
         math = {
           enabled = math_always, -- 默认值见文件上方的 math_always
-          -- in the templates below, `${header}` comes from any section in your document,
-          -- between a start/end header comment. Comment syntax is language-specific.
-          -- * start comment: `// snacks: header start`
-          -- * end comment:   `// snacks: header end`
+          -- 模板里的 `${header}` 取自文档中 `snacks: header start` 与 `snacks: header end` 两行注释之间的内容
           typst = {
             tpl = [[
         #import "@preview/physica:0.9.8": *
@@ -628,9 +251,8 @@ return {
           },
           latex = {
             font_size = 'large', -- see https://www.sascha-frank.com/latex-font-size.html
-            -- for latex documents, the doc packages are included automatically,
-            -- but you can add more packages here. Useful for markdown documents.
-            packages = { 'amsmath', 'amssymb', 'mathrsfs','amsfonts', 'amscd', 'mathtools', 'braket' },
+            -- latex 文档会自动带上自己的宏包, 这里主要给 markdown 用
+            packages = { 'amsmath', 'amssymb', 'mathrsfs', 'amsfonts', 'amscd', 'mathtools', 'braket' },
             tpl = [[
         \documentclass[preview,border=0pt,varwidth,12pt]{standalone}
         \usepackage{${packages}}
@@ -648,19 +270,11 @@ return {
           },
         },
         doc = {
-          -- enable image viewer for documents
-          -- a treesitter parser must be available for the enabled languages.
-          enabled = true,
-          -- render the image inline in the buffer
-          -- if your env doesn't support unicode placeholders, this will be disabled
-          -- takes precedence over `opts.float` on supported terminals
-          float = true,
-          inline = false,
+          inline = false, -- 只用浮窗预览, 不在 buffer 里内嵌渲染
           max_width = 100,
           max_height = 60,
         },
       },
-      words = { enabled = false },
     },
   },
 }
