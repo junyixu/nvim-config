@@ -67,3 +67,13 @@ vim.api.nvim_create_autocmd('BufNewFile', {
     load_template 'skeleton.JuliaFormatter.toml'
   end,
 })
+
+-- blog.jyxu.tech 笔记: 填入 front matter
+-- BufReadPost: oil/yazi 新建文件时先在磁盘上创建空文件, 打开时不触发 BufNewFile
+vim.api.nvim_create_autocmd({ 'BufNewFile', 'BufReadPost' }, {
+  group = group,
+  pattern = '*/blog.jyxu.tech/content/article/{zh,en}/*.typ',
+  callback = function(ev)
+    require('junyi.blog_lang').template(ev.buf)
+  end,
+})
