@@ -37,7 +37,8 @@ local function drop_stale_pos(item)
   end
 end
 
---- 列出所有 tab, 可按 tab 内任意窗口的文件名搜索; normal 模式下 d 关闭 tab
+--- 列出所有 tab, 可按 tab 内任意窗口的文件名搜索; normal 模式下 d 关闭 tab.
+--- 左侧下方是选中 tab 的窗口列表, 右侧预览激活窗口的内容
 local function tabs_picker()
   local function win_name(win, mods)
     local name = vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win))
@@ -45,27 +46,55 @@ local function tabs_picker()
   end
 
   local items = {}
+  local max_lines = 0
   for i, tab in ipairs(vim.api.nvim_list_tabpages()) do
     local wins = vim.api.nvim_tabpage_list_wins(tab)
     local cur_win = vim.api.nvim_tabpage_get_win(tab)
     local cur_name = win_name(cur_win, ':t')
     local search = { i, cur_name }
-    local preview = {
-      ('Tab %d: %d window%s'):format(i, #wins, #wins == 1 and '' or 's'),
-      '   WinID  Buf#     File',
-      ('-'):rep(40),
-    }
+    local win_lines = { '   WinID  Buf#     File' }
     for _, win in ipairs(wins) do
       local path = win_name(win, ':~:.')
       table.insert(search, path)
-      table.insert(preview, ('%s %-6d %-8d %s'):format(win == cur_win and '->' or '  ', win, vim.api.nvim_win_get_buf(win), path))
+      table.insert(win_lines, ('%s %-6d %-8d %s'):format(win == cur_win and '->' or '  ', win, vim.api.nvim_win_get_buf(win), path))
     end
+    max_lines = math.max(max_lines, #win_lines)
     table.insert(items, {
       tabnr = i,
       label = ('Tab %d: %s'):format(i, cur_name),
       text = table.concat(search, ' '),
-      preview = { text = table.concat(preview, '\n'), ft = 'text' },
+      win_lines = win_lines,
+      -- 以下给 file 预览器用
+      buf = vim.api.nvim_win_get_buf(cur_win),
+      pos = vim.api.nvim_win_get_cursor(cur_win),
+      preview_title = cur_name,
     })
+  end
+
+  --- 在 tab 列表下方加一个空 box, snacks 会为带边框的 box 建窗口, 窗口列表就写在里面
+  local function add_win_list(layout)
+    local root = layout.layout
+    local win_list = {
+      box = 'vertical',
+      border = root[#root].border, -- 两种布局的最后一项都是 preview, 边框和它保持一致
+      title = 'Windows',
+      height = math.min(max_lines, math.floor(vim.o.lines * 0.3)),
+      w = { tab_win_list = true },
+    }
+    if root.box == 'horizontal' then -- default 布局: { tab 列表, preview }
+      root[1] = { box = 'vertical', root[1], win_list }
+    else -- 屏幕较窄时的 vertical 布局: { input, list, preview }
+      table.insert(root, #root, win_list)
+    end
+  end
+
+  local function preview_tab(ctx)
+    for _, win in pairs(ctx.picker.layout.box_wins) do
+      if win.opts.w.tab_win_list and win:buf_valid() then
+        vim.api.nvim_buf_set_lines(win.buf, 0, -1, false, ctx.item.win_lines)
+      end
+    end
+    return require('snacks').picker.preview.file(ctx)
   end
 
   --- 关闭 picker 后对选中的 tab 执行 cmd
@@ -84,7 +113,8 @@ local function tabs_picker()
     format = function(item)
       return { { item.label, 'SnacksPickerLabel' } }
     end,
-    preview = 'preview',
+    layout = { config = add_win_list },
+    preview = preview_tab,
     confirm = on_tab 'tabnext',
     actions = { close_tab = on_tab 'tabclose' },
     win = { input = { keys = { d = { 'close_tab', mode = 'n' } } } },
